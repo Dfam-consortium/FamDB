@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   file, exit status 0), a component that is not installed, or a family missing from
   every file. The families that were found are still printed. RepeatMasker stops on a
   non-zero status from famdb.py.
+- A whole-database query (`families -d 1` / `-d root`) gives every installed family
+  that it can, after a warning naming the partition files that are not installed (and
+  not excluded with `-e`); it exits 0.
 - A command that fails now exits with status 1 (it printed the traceback and exited 0).
 
 ## 3.0.0 - 2026-05-22

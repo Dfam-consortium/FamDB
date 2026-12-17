@@ -90,6 +90,32 @@ class TestMissingPartitions(unittest.TestCase):
         self.assertIn("RuntimeError: boom", result.stderr)
         self.assertEqual(result.returncode, 1)
 
+    def test_a_whole_database_query_warns_but_is_not_an_error(self):
+        # root with descendants reads whatever is installed (the user: a warning, not an error)
+        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        for term in ("1", "root"):
+            result = self.run_famdb(partial_dir, "families", "--format", "hmm", "-d", term)
+            self.assertIn("<model1>", result.stdout)
+            self.assertIn("WARNING", result.stderr)
+            self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
+            self.assertNotIn("ERROR", result.stderr)
+            self.assertEqual(result.returncode, 0)
+        # the warning comes before the output
+        merged = subprocess.run([sys.executable, FAMDB, "-i", partial_dir, "families", "--format", "hmm",
+                                 "-d", "1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+        self.assertLess(merged.index("unittest.curated.hmm.2.h5"), merged.index("<model1>"))
+
+    def test_a_whole_database_query_with_everything_installed_says_nothing(self):
+        result = self.run_famdb(self.dir, "families", "--format", "hmm", "-d", "1")
+        self.assertEqual(result.stderr.strip(), "")
+        self.assertEqual(result.returncode, 0)
+
+    def test_a_component_excluded_on_purpose_is_not_warned_about(self):
+        result = subprocess.run([sys.executable, FAMDB, "-e", "uc", "-i", self.dir, "families",
+                                 "--format", "summary", "-d", "1"], capture_output=True, text=True, check=False)
+        self.assertNotIn("not installed", result.stderr)
+        self.assertEqual(result.returncode, 0)
+
     def test_consensus_output_is_not_affected(self):
         partial_dir = self.without("unittest.curated.hmm.2.h5")
         result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4", "--curated")

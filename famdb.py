@@ -592,7 +592,7 @@ def print_families(args, families, header, species=None):
             print(entry, end="")
 
 
-def _diagnose_missing_accessions(db_dir, missing_accessions, term):
+def _diagnose_missing_accessions(db_dir, missing_accessions, term, log=LOGGER.error):
     """
     Classify accessions that were in the index but not found in any component
     file, then emit a targeted error or warning.
@@ -615,7 +615,7 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
 
     if uncurated_missing and not uc_present:
         ex = uncurated_missing[0]
-        LOGGER.error(
+        log(
             "%d uncurated accession(s) (e.g. %s) were requested for '%s' however "
             "the uncurated component is not present on this system.  Please use "
             "'./famdb.py check \"%s\"' to locate missing partitions or change your "
@@ -627,7 +627,7 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
 
     if curated_missing and not cc_present:
         ex = curated_missing[0]
-        LOGGER.error(
+        log(
             "%d curated accession(s) (e.g. %s) were requested for '%s' however "
             "the curated component is not present on this system.  Please use "
             "'./famdb.py check \"%s\"' to locate missing partitions or change your "
@@ -638,7 +638,7 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
         unexplained.extend(curated_missing)
 
     for acc in unexplained:
-        LOGGER.error(
+        log(
             "Accession %s found in index but missing from all loaded component files "
             "(possible data integrity issue)", acc
         )
@@ -662,7 +662,7 @@ def _uninstalled_hmm_partitions(db_dir, family):
     return missing
 
 
-def _report_missing_models(db_dir, families, term):
+def _report_missing_models(db_dir, families, term, log=LOGGER.error):
     """
     Families whose consensus record was found but whose HMM is in a partition
     that is not installed would otherwise be left out of HMM output silently.
@@ -677,21 +677,60 @@ def _report_missing_models(db_dir, families, term):
             partitions |= missing
     if not left_out:
         return False
+    log("%s", _left_out_message(db_dir, partitions, left_out, term))
+    return True
+
+
+def _partition_names(db_dir, partitions):
+    """'file [root taxon]' for each (component, partition number)."""
     names = []
     for component, part_num in sorted(partitions):
         entry = db_dir.file_map.get(f"{component}.{part_num}", {})
         filename = entry.get("filename", f"{component} partition {part_num}")
         root_name = entry.get("T_root_name")
         names.append(f"{filename} [{root_name}]" if root_name else filename)
-    LOGGER.error(
-        "%s for '%s' %s left out of the HMM output: %s in partitions that are not "
-        "installed: %s.  Please use './famdb.py check \"%s\"' and "
-        "FamDB/utils/download_famdb.py to install them.",
-        "1 family" if left_out == 1 else f"{left_out} families", term,
-        "was" if left_out == 1 else "were",
-        "its HMM is" if left_out == 1 else "their HMMs are", ", ".join(names), term,
+    return names
+
+
+def _left_out_message(db_dir, partitions, left_out, term):
+    return (
+        f"{'1 family' if left_out == 1 else f'{left_out} families'} for '{term}' "
+        f"{'was' if left_out == 1 else 'were'} left out of the HMM output: "
+        f"{'its HMM is' if left_out == 1 else 'their HMMs are'} in partitions that are not "
+        f"installed: {', '.join(_partition_names(db_dir, partitions))}.  Please use "
+        f"'./famdb.py check \"{term}\"' and FamDB/utils/download_famdb.py to install them."
     )
-    return True
+
+
+def _warn_uninstalled_partitions(args, is_hmm):
+    """
+    A whole-database query (root with descendants) lists the families in the files
+    that are installed, so it cannot tell what a missing file would have held: it
+    warns, naming every partition file of the components it reads that is not
+    installed (and not excluded with -e), but it is not an error.
+    """
+    db_dir = args.db_dir
+    if is_hmm:
+        wanted = [COMPONENT_CH, COMPONENT_UH]
+    else:
+        wanted = [COMPONENT_CC, COMPONENT_UC]
+    if args.curated:
+        wanted = [ct for ct in wanted if ct in (COMPONENT_CC, COMPONENT_CH)]
+    if args.uncurated:
+        wanted = [ct for ct in wanted if ct in (COMPONENT_UC, COMPONENT_UH)]
+    excluded = [n.strip() for n in (args.exclude_files or "").split(",") if n.strip()]
+    missing = set()
+    for key in db_dir.file_map:
+        component, _, number = key.partition(".")
+        if component in wanted and component not in excluded and number.isdigit() \
+                and int(number) not in db_dir.components[component]:
+            missing.add((component, int(number)))
+    if missing:
+        LOGGER.warning(
+            "The families in %d partition file(s) that are not installed are not included: "
+            "%s.  Use FamDB/utils/download_famdb.py to install them.",
+            len(missing), ", ".join(_partition_names(db_dir, missing)),
+        )
 
 
 def command_family(args):
@@ -718,6 +757,12 @@ def command_families(args):
         return
 
     is_hmm = args.format.startswith("hmm")
+
+    # A whole-database query (root with descendants) gives what is installed, with a
+    # warning first naming what is not (the user, 2026-12-17: a warning, not an error)
+    whole_db = target_id == 1 and args.descendants
+    if whole_db:
+        _warn_uninstalled_partitions(args, is_hmm)
 
     # NB: This is speed-inefficient, because get_accessions_filtered needs to
     # read the whole family data even though we read it again right after.
@@ -755,10 +800,12 @@ def command_families(args):
 
     header = True if accessions else False
     print_families(args, families, header, target_id)
-    left_out = _diagnose_missing_accessions(args.db_dir, missing_accessions, args.term)
-    left_out = _report_missing_models(args.db_dir, without_models, args.term) or left_out
-    # The families that were found have been printed, but the answer is incomplete
-    args.incomplete = left_out
+    log = LOGGER.warning if whole_db else LOGGER.error
+    left_out = _diagnose_missing_accessions(args.db_dir, missing_accessions, args.term, log)
+    left_out = _report_missing_models(args.db_dir, without_models, args.term, log) or left_out
+    if not whole_db:
+        # The families that were found have been printed, but the answer is incomplete
+        args.incomplete = left_out
 
 
 # RepeatMasker Commands -----------------------------------------------------------------------
