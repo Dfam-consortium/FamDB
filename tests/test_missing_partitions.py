@@ -57,20 +57,41 @@ class TestMissingPartitions(unittest.TestCase):
         self.assertIn("1 family for '4' was left out of the HMM output", result.stderr)
         self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
         self.assertNotIn("unittest.curated.hmm.1.h5", result.stderr)
-        # RepeatMasker stops on a non-zero status; it warns about missing partitions itself
-        self.assertEqual(result.returncode, 0)
+        # The answer is incomplete, so it is an error (the user, 2026-12-17)
+        self.assertEqual(result.returncode, 3)
 
     def test_missing_hmm_partition_is_reported_for_one_family(self):
         partial_dir = self.without("unittest.curated.hmm.2.h5")
         result = self.run_famdb(partial_dir, "family", "--format", "hmm", "TEST0004")
         self.assertIn("unittest.curated.hmm.2.h5", result.stderr)
+        self.assertEqual(result.returncode, 3)
 
     def test_a_family_with_no_hmm_partition_is_not_reported(self):
         # every partition installed: TEST0004 simply has no model
         result = self.run_famdb(self.dir, "family", "--format", "hmm", "TEST0004")
         self.assertNotIn("left out", result.stderr)
+        self.assertEqual(result.returncode, 0)
+
+    def test_a_missing_component_is_an_error(self):
+        # uncurated files left out (-e uc), uncurated families asked for
+        result = subprocess.run([sys.executable, FAMDB, "-e", "uc", "-i", self.dir, "families", "--format", "summary", "-ad", "7"], capture_output=True, text=True, check=False)
+        self.assertIn("uncurated component is not present", result.stderr)
+        self.assertEqual(result.returncode, 3)
+
+    def test_a_command_that_fails_exits_non_zero(self):
+        # it printed the traceback and exited 0, so callers took a crash for an answer
+        code = ("import sys, famdb\n"
+                "def boom(args): raise RuntimeError('boom')\n"
+                "famdb.command_info = boom\n"
+                f"sys.argv = ['famdb.py', '-i', {self.dir!r}, 'info']\n"
+                "famdb.main()\n")
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                cwd=os.path.dirname(FAMDB), check=False)
+        self.assertIn("RuntimeError: boom", result.stderr)
+        self.assertEqual(result.returncode, 1)
 
     def test_consensus_output_is_not_affected(self):
         partial_dir = self.without("unittest.curated.hmm.2.h5")
-        result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4")
+        result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4", "--curated")
         self.assertNotIn("left out", result.stderr)
+        self.assertEqual(result.returncode, 0)

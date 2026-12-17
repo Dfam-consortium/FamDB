@@ -15,6 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   highest of its assemblies' values, and the FDR is that of the assembly giving the GA.
 - `famdb_data_loaders.py` also looks for the ORMs in `../Dfam-Schema/ORMs/python` (the
   Dfam umbrella checkout's name for the former `Schemata`).
+- `families` and `family` exit with status 3 when families that apply to the query
+  could not be output, and say why: an HMM in a partition that is not installed (this
+  used to be silent: 5 of 1,430 human curated HMMs from Dfam 4.0 without its Bilateria
+  file, exit status 0), a component that is not installed, or a family missing from
+  every file. The families that were found are still printed. RepeatMasker stops on a
+  non-zero status from famdb.py.
+- A command that fails now exits with status 1 (it printed the traceback and exited 0).
 
 ## 3.0.0 - 2026-05-22
 ### Breaking Changes

@@ -67,6 +67,10 @@ from famdb_globals import (
 from famdb_classes import FamDB
 from famdb_helper_methods import filter_curated
 
+# Exit status when families that apply to a query could not be output (e.g. their
+# partition is not installed): the answer is incomplete, so it is an error.
+EXIT_INCOMPLETE = 3
+
 
 def _format_partition(partition_dict):
     """Format a partition dict as a compact string, e.g. 'cc:0,ch:1'. Returns 'N/A' if None."""
@@ -599,7 +603,7 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
     else is an unexpected data-integrity problem and gets a WARNING.
     """
     if not missing_accessions:
-        return
+        return False
 
     uncurated_missing = [a for a in missing_accessions if not filter_curated(a, True)]
     curated_missing   = [a for a in missing_accessions if filter_curated(a, True)]
@@ -634,10 +638,11 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
         unexplained.extend(curated_missing)
 
     for acc in unexplained:
-        LOGGER.warning(
+        LOGGER.error(
             "Accession %s found in index but missing from all loaded component files "
             "(possible data integrity issue)", acc
         )
+    return True
 
 
 def _uninstalled_hmm_partitions(db_dir, family):
@@ -671,7 +676,7 @@ def _report_missing_models(db_dir, families, term):
             left_out += 1
             partitions |= missing
     if not left_out:
-        return
+        return False
     names = []
     for component, part_num in sorted(partitions):
         entry = db_dir.file_map.get(f"{component}.{part_num}", {})
@@ -686,6 +691,7 @@ def _report_missing_models(db_dir, families, term):
         "was" if left_out == 1 else "were",
         "its HMM is" if left_out == 1 else "their HMMs are", ", ".join(names), term,
     )
+    return True
 
 
 def command_family(args):
@@ -696,10 +702,10 @@ def command_family(args):
 
     if family:
         if args.format.startswith("hmm") and family.model is None:
-            _report_missing_models(args.db_dir, [family], args.accession)
+            args.incomplete = _report_missing_models(args.db_dir, [family], args.accession)
         print_families(args, [family], False)
     else:
-        _diagnose_missing_accessions(args.db_dir, [args.accession], args.accession)
+        args.incomplete = _diagnose_missing_accessions(args.db_dir, [args.accession], args.accession)
 
 
 def command_families(args):
@@ -749,8 +755,10 @@ def command_families(args):
 
     header = True if accessions else False
     print_families(args, families, header, target_id)
-    _diagnose_missing_accessions(args.db_dir, missing_accessions, args.term)
-    _report_missing_models(args.db_dir, without_models, args.term)
+    left_out = _diagnose_missing_accessions(args.db_dir, missing_accessions, args.term)
+    left_out = _report_missing_models(args.db_dir, without_models, args.term) or left_out
+    # The families that were found have been printed, but the answer is incomplete
+    args.incomplete = left_out
 
 
 # RepeatMasker Commands -----------------------------------------------------------------------
@@ -1231,6 +1239,9 @@ def main():  # =================================================================
             args.func(args)
         except Exception:
             traceback.print_exc()
+            sys.exit(1)
+        if getattr(args, "incomplete", False):
+            sys.exit(EXIT_INCOMPLETE)
     else:
         parser.print_help()
 
