@@ -640,6 +640,54 @@ def _diagnose_missing_accessions(db_dir, missing_accessions, term):
         )
 
 
+def _uninstalled_hmm_partitions(db_dir, family):
+    """
+    The HMM partitions that would hold 'family' (one per clade) but are not
+    installed, as (component, partition number) pairs.  Empty when every one is
+    installed, or when the family has no HMM partition at all (consensus-only
+    families, e.g. those added from an EMBL file).
+    """
+    component = COMPONENT_CH if filter_curated(family.accession, True) else COMPONENT_UH
+    missing = set()
+    for clade in family.clades or []:
+        part_dict = db_dir.find_taxon(clade)
+        part_num = part_dict.get(component) if part_dict else None
+        if part_num is not None and part_num not in db_dir.components[component]:
+            missing.add((component, part_num))
+    return missing
+
+
+def _report_missing_models(db_dir, families, term):
+    """
+    Families whose consensus record was found but whose HMM is in a partition
+    that is not installed would otherwise be left out of HMM output silently.
+    Says how many were left out, and which partition files to install.
+    """
+    left_out = 0
+    partitions = set()
+    for family in families:
+        missing = _uninstalled_hmm_partitions(db_dir, family)
+        if missing:
+            left_out += 1
+            partitions |= missing
+    if not left_out:
+        return
+    names = []
+    for component, part_num in sorted(partitions):
+        entry = db_dir.file_map.get(f"{component}.{part_num}", {})
+        filename = entry.get("filename", f"{component} partition {part_num}")
+        root_name = entry.get("T_root_name")
+        names.append(f"{filename} [{root_name}]" if root_name else filename)
+    LOGGER.error(
+        "%s for '%s' %s left out of the HMM output: %s in partitions that are not "
+        "installed: %s.  Please use './famdb.py check \"%s\"' and "
+        "FamDB/utils/download_famdb.py to install them.",
+        "1 family" if left_out == 1 else f"{left_out} families", term,
+        "was" if left_out == 1 else "were",
+        "its HMM is" if left_out == 1 else "their HMMs are", ", ".join(names), term,
+    )
+
+
 def command_family(args):
     """The 'family' command outputs a single family by name or accession."""
     family = args.db_dir.get_family_by_accession_merged(args.accession)
@@ -647,6 +695,8 @@ def command_family(args):
         family = args.db_dir.get_family_by_name(args.accession)
 
     if family:
+        if args.format.startswith("hmm") and family.model is None:
+            _report_missing_models(args.db_dir, [family], args.accession)
         print_families(args, [family], False)
     else:
         _diagnose_missing_accessions(args.db_dir, [args.accession], args.accession)
@@ -685,11 +735,14 @@ def command_families(args):
     getter = args.db_dir.get_family_by_accession_merged if needs_merge else args.db_dir.get_family_by_accession
 
     missing_accessions = []
+    without_models = []  # found, but with no HMM: maybe its partition is not installed
 
     def getter_checked(acc):
         fam = getter(acc)
         if fam is None:
             missing_accessions.append(acc)
+        elif is_hmm and fam.model is None:
+            without_models.append(fam)
         return fam
 
     families = filter(None, map(getter_checked, accessions))
@@ -697,6 +750,7 @@ def command_families(args):
     header = True if accessions else False
     print_families(args, families, header, target_id)
     _diagnose_missing_accessions(args.db_dir, missing_accessions, args.term)
+    _report_missing_models(args.db_dir, without_models, args.term)
 
 
 # RepeatMasker Commands -----------------------------------------------------------------------

@@ -1,0 +1,76 @@
+"""
+HMM output when a partition is not installed: families whose HMMs are in a missing
+partition used to be left out without a word (5 of 1,401 human families came out of a
+Dfam 3.9 export without its Bilateria partition, with no message and exit status 0).
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from famdb_classes import FamDB
+from .doubles import init_db_file
+
+FAMDB = os.path.join(os.path.dirname(__file__), "..", "famdb.py")
+
+
+class TestMissingPartitions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="famdb-missing-")
+        init_db_file(os.path.join(cls.dir, "unittest"))
+        famdb = FamDB(cls.dir, "r+")
+        famdb.build_pruned_tree()
+        famdb.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir)
+
+    def run_famdb(self, db_dir, *args):
+        return subprocess.run([sys.executable, FAMDB, "-i", db_dir, *args],
+                              capture_output=True, text=True, check=False)
+
+    def without(self, pattern):
+        """A copy of the test database without the files matching 'pattern'."""
+        copy = tempfile.mkdtemp(prefix="famdb-missing-copy-")
+        self.addCleanup(shutil.rmtree, copy)
+        for path in glob.glob(os.path.join(self.dir, "*.h5")):
+            if not glob.fnmatch.fnmatch(os.path.basename(path), pattern):
+                shutil.copy(path, copy)
+        return copy
+
+    def test_all_installed_says_nothing(self):
+        result = self.run_famdb(self.dir, "families", "--format", "hmm", "-ad", "4")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("left out", result.stderr)
+        self.assertIn("<model1>", result.stdout)
+
+    def test_missing_hmm_partition_is_reported(self):
+        # Genus (4) needs HMM partitions 1 (root) and 2 (Genus); TEST0004 is in 2
+        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        result = self.run_famdb(partial_dir, "families", "--format", "hmm", "-ad", "4")
+        self.assertIn("<model1>", result.stdout)  # partition 1 still comes out
+        self.assertIn("1 family for '4' was left out of the HMM output", result.stderr)
+        self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
+        self.assertNotIn("unittest.curated.hmm.1.h5", result.stderr)
+        # RepeatMasker stops on a non-zero status; it warns about missing partitions itself
+        self.assertEqual(result.returncode, 0)
+
+    def test_missing_hmm_partition_is_reported_for_one_family(self):
+        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        result = self.run_famdb(partial_dir, "family", "--format", "hmm", "TEST0004")
+        self.assertIn("unittest.curated.hmm.2.h5", result.stderr)
+
+    def test_a_family_with_no_hmm_partition_is_not_reported(self):
+        # every partition installed: TEST0004 simply has no model
+        result = self.run_famdb(self.dir, "family", "--format", "hmm", "TEST0004")
+        self.assertNotIn("left out", result.stderr)
+
+    def test_consensus_output_is_not_affected(self):
+        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4")
+        self.assertNotIn("left out", result.stderr)
