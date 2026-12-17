@@ -168,7 +168,7 @@ from famdb_globals import (
 from famdb_helper_methods import families_iterator, accession_bin
 
 
-# Dfam admin dependencies -- set PYTHONPATH to include Dfam Schemata/ORMs/python and Lib
+# Dfam admin dependencies -- set PYTHONPATH to include Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib
 try:
     import dfamorm as dfam
     import DfamConfig as dc
@@ -176,7 +176,7 @@ except ImportError as e:
     sys.exit(
         f"Missing Dfam admin dependency: {e}\n"
         "This utility requires internal Dfam libraries.\n"
-        "Add the Dfam Schemata/ORMs/python and Lib directories to PYTHONPATH."
+        "Add the Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib directories to PYTHONPATH."
     )
 
 from famdb_data_loaders import (

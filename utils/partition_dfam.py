@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
     Usage: ./partition_dfam.py [--help] [--log-level] [--dfam-config] [--version]
-                               [--output-dir DIR] [--chunk-size #] [--rep-base]
+                               [--output-dir DIR] [--chunk-size #]
                                [--root-def] [--save-csv] [--save-tree]
 
     This script partitions the Dfam database into taxonomy groups of approximately
@@ -59,7 +59,6 @@
 
         <output-dir>/topo.pkl           -- topology (shared across all four combinations)
         <output-dir>/nodes_{label}.pkl  -- per-taxon byte estimates per combination
-        <output-dir>/RMRB_sizes.json    -- RepBase taxon sizes (only with --rep_base)
 
     ALGORITHM
     =========
@@ -84,7 +83,6 @@
         --version, -v     : Get Dfam Version
         --output-dir, -o  : Directory to write all output files (default: "partitions")
         --chunk-size, -S  : Target partition size in bytes (default 70,000,000,000 = 70 GB)
-        --rep-base, -r    : Path to RMRB.embl; reserves space for RepBase data in partitions
         --root-def, -d    : File listing tax_ids (one per line) to pre-assign to partition 0
         --save-csv        : Write per-node CSV tables (T_orig.csv, T_*_partitioned.csv)
         --save-tree       : Write newick tree and PNG visualization (requires --save-csv for PNG colouring)
@@ -131,7 +129,7 @@ import shutil
 from sqlalchemy import create_engine, text, select
 from sqlalchemy.orm import sessionmaker
 
-# Dfam admin dependencies -- set PYTHONPATH to include Dfam Schemata/ORMs/python and Lib
+# Dfam admin dependencies -- set PYTHONPATH to include Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib
 try:
     import dfamorm as dfam
     import DfamConfig as dc
@@ -140,7 +138,7 @@ except ImportError as e:
     sys.exit(
         f"Missing Dfam admin dependency: {e}\n"
         "This utility requires internal Dfam libraries.\n"
-        "Add the Dfam Schemata/ORMs/python and Lib directories to PYTHONPATH."
+        "Add the Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib directories to PYTHONPATH."
     )
 
 # Import FamDB
@@ -176,43 +174,7 @@ def _usage():
     sys.exit(0)
 
 
-def parse_RMRB(args, session, RB_file):
-    data = []
-    with open(args.rep_base, "r") as input:
-        lines = input.readlines()
-        fam = {"species": None, "seq_size": 0}
-        for line in lines:
-            if line.startswith("CC        Species:"):
-                fam["species"] = [
-                    spec.strip() for spec in line.split(":")[1].split(",")
-                ]
-            elif line.startswith("SQ   Sequence"):
-                fam["seq_size"] = int(line.split(" ")[4]) * 8
-
-            if fam["species"] and fam["seq_size"]:
-                data.append(fam)
-                fam = {"species": None, "seq_size": 0}
-
-    looked_up = {}
-    with session.bind.begin() as conn:
-        for fam in data:
-            fam["tax_id"] = []
-            for species in fam["species"]:
-                if species in looked_up:
-                    tax_id = looked_up[species]
-                else:
-                    query = f"SELECT tax_id FROM `ncbi_taxdb_names` WHERE sanitized_name='{species}'"
-                    res = tuple(conn.execute(text(query)))
-                    tax_id = int(res[0][0]) if res else None
-                    looked_up[species] = tax_id
-                    if not tax_id:
-                        LOGGER.warning(f"Could not resolve RepBase species '{species}' to an NCBI taxon; skipping")
-                fam["tax_id"] += [tax_id]
-    with open(RB_file, "w+") as output:
-        output.write(json.dumps(data))
-
-
-def build_T_topology(args, session, topo_file, RB_file):
+def build_T_topology(args, session, topo_file):
     """
     Build (and cache) the taxonomy tree topology from the Dfam + NCBI databases.
 
@@ -231,20 +193,6 @@ def build_T_topology(args, session, topo_file, RB_file):
         "SELECT dfam_taxdb.tax_id, parent_id FROM `ncbi_taxdb_nodes` "
         "JOIN dfam_taxdb ON dfam_taxdb.tax_id = ncbi_taxdb_nodes.tax_id"
     )
-
-    if args.rep_base:
-        with open(RB_file, "rb") as spec_file:
-            RB_json = json.load(spec_file)
-            RB_taxa = set(
-                str(tid)
-                for i in RB_json
-                for tid in i["tax_id"]
-                if tid is not None
-            )
-        node_query += (
-            f" UNION SELECT tax_id, parent_id from ncbi_taxdb_nodes"
-            f" WHERE tax_id IN ({','.join(RB_taxa)})"
-        )
 
     with session.bind.begin() as conn:
         tax_ids, parent_ids = zip(*conn.execute(text(node_query)))
@@ -377,14 +325,13 @@ def _post_order(T, root):
                 stack.append((child, False))
 
 
-def apply_weights(T_topo, filesizes, famcounts, RB_json=None):
+def apply_weights(T_topo, filesizes, famcounts):
     """
     Return a fresh weighted copy of T_topo with filesize, famcount, and tot_weight populated.
 
     T_topo   : base topology dict (not modified)
     filesizes: {tax_id: bytes} from query_filesizes
     famcounts: {tax_id: int} family count per taxon, from query_filesizes
-    RB_json  : parsed RMRB_sizes.json list, or None
     """
     T = copy.deepcopy(T_topo)
 
@@ -398,16 +345,6 @@ def apply_weights(T_topo, filesizes, famcounts, RB_json=None):
     for taxon, count in famcounts.items():
         if taxon in T:
             T[taxon]["famcount"] = count
-
-    if RB_json:
-        for fam in RB_json:
-            for tax_id in fam["tax_id"]:
-                if tax_id is None:
-                    continue
-                if tax_id in T:
-                    T[tax_id]["filesize"] += fam["seq_size"]
-                else:
-                    T[tax_id]["filesize"] = fam["seq_size"]
 
     # Iterative post-order accumulation (avoids recursion limit on deep trees)
     for n in _post_order(T, 1):
@@ -663,7 +600,6 @@ def main(*args):
     parser.add_argument("-o", "--output-dir", default="partitions",
                         help="Directory to write all output files (default: partitions)")
     parser.add_argument("-S", "--chunk-size", default=70000000000)
-    parser.add_argument("-r", "--rep-base")
     parser.add_argument("-d", "--root-def")
     parser.add_argument("--save-csv", action="store_true",
                         help="Write per-node CSV tables to output dir")
@@ -698,23 +634,9 @@ def main(*args):
     db_version = version_info.dfam_version
     db_date = version_info.dfam_release_date.strftime("%Y-%m-%d")
 
-    # ~ PARSE RMRB.embl ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    RB_file = os.path.join(args.output_dir, "RMRB_sizes.json")
-    if args.rep_base:
-        if os.path.exists(RB_file):
-            LOGGER.info("Found RepBase File")
-        else:
-            LOGGER.info("Generating RMRB.sizes")
-            parse_RMRB(args, session, RB_file)
-
-    RB_json = None
-    if args.rep_base and os.path.exists(RB_file):
-        with open(RB_file, "rb") as f:
-            RB_json = json.load(f)
-
     # ~ BUILD TOPOLOGY (once, shared across all combinations) ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     topo_file = os.path.join(args.output_dir, "topo.pkl")
-    T_topo = build_T_topology(args, session, topo_file, RB_file)
+    T_topo = build_T_topology(args, session, topo_file)
 
     if args.save_csv:
         orig_csv_path = os.path.join(args.output_dir, "T_orig.csv")
@@ -737,7 +659,7 @@ def main(*args):
         node_file = os.path.join(args.output_dir, f"nodes_{label}.pkl")
         filesizes, famcounts = query_filesizes(session, model_type, curation_status, node_file)
 
-        T = apply_weights(T_topo, filesizes, famcounts, RB_json)
+        T = apply_weights(T_topo, filesizes, famcounts)
 
         total_gb = T[1]["tot_weight"] / 1_073_741_824
         threshold_gb = S / 1_073_741_824

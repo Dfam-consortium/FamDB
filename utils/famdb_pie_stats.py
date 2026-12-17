@@ -707,7 +707,7 @@ def main():
         sys.exit(
             f"Missing Dfam admin dependency: {e}\n"
             "This utility requires internal Dfam libraries.\n"
-            "Add the Dfam Schemata/ORMs/python and Lib directories to PYTHONPATH."
+            "Add the Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib directories to PYTHONPATH."
         )
 
     conf   = dc.DfamConfig(args.dfam_config)

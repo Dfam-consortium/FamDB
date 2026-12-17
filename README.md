@@ -416,41 +416,6 @@ validates MD5 checksums, and decompresses them into the output directory.
 Already-decompressed files are skipped automatically, making the script safe
 to re-run after a partial download.
 
-### merge_repbase.py
-
-Merges RepBase RepeatMasker Edition (RMRB) families into locally-installed
-FamDB curated-consensus partitions.
-
-```
-utils/merge_repbase.py -i <famdb_dir>
-    [--meta RMRBMeta.embl] [--seqs RMRBSeqs.embl]
-    [--combined RMRB.embl] [--dup RMRB_DUP.txt]
-    [--name NAME] [--description DESC]
-    [--force] [-l LOG_LEVEL]
-```
-
-RepBase is distributed as two EMBL files:
-- `RMRBMeta.embl` -- taxonomy, classification, and type/subtype metadata
-- `RMRBSeqs.embl` -- consensus sequences (obtained separately from GIRI/RepBase)
-
-The script combines them into a single `RMRB.embl` (cached for reuse) and
-appends any families not already present into the appropriate CC partition
-files. A state file (`.repbase_merge_state.json`) in the FamDB directory
-tracks which partitions have been processed; re-running is safe and
-idempotent. By default the script looks for source files in `Libraries/`
-relative to the installation directory.
-
-| Option | Description |
-|:-------|:------------|
-| `-i FAMDB_DIR` | Directory containing the FamDB files (required) |
-| `--meta FILE` | Path to `RMRBMeta.embl` (default: `Libraries/RMRBMeta.embl`) |
-| `--seqs FILE` | Path to `RMRBSeqs.embl` (default: `Libraries/RMRBSeqs.embl`) |
-| `--combined FILE` | Path for the merged `RMRB.embl` cache (default: `Libraries/RMRB.embl`) |
-| `--dup FILE` | Path to duplicate-exclusion list (default: `Libraries/RMRB_DUP.txt`) |
-| `--name NAME` | Override the database name written into the files |
-| `--description DESC` | Override the database description |
-| `--force` | Re-merge even if the state file says a partition is already up to date |
-
 ## HDF5 File Structure
 
 This section describes the internal layout of FamDB v3 HDF5 files for

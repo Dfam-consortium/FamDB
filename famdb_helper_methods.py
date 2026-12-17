@@ -253,3 +253,32 @@ def is_fasta(infile):
                 fasta_el["header"] = None
                 fasta_el["body"] = None
     return fasta_el["header"] is None and fasta_el["body"] is None
+
+
+def merge_species_thresholds(rows):
+    """Merge a family's per-assembly threshold rows into one row per taxon.
+
+    rows: [(tax_id, GA, TC, NC, fdr), ...], one per assembly. A taxon can have more than
+    one current assembly (Dfam 5.1 has GRCh38 and T2T-CHM13 for human), but a HMM carries
+    one threshold line per taxon. For such a taxon GA, TC and NC are each the highest of its
+    rows (values that are None are passed over), and the FDR is the one of the row that
+    gives the GA. Within each row NC <= GA <= TC, so the merged row keeps that order.
+    Taxa keep the order of their first row; a taxon with one row is returned unchanged.
+    """
+    by_tax = {}
+    for row in rows:
+        by_tax.setdefault(row[0], []).append(row)
+    merged = []
+    for tax_id, group in by_tax.items():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+
+        def highest(i):
+            values = [r[i] for r in group if r[i] is not None]
+            return max(values) if values else None
+
+        ga = highest(1)
+        ga_row = next((r for r in group if r[1] is not None and r[1] == ga), group[0])
+        merged.append((tax_id, ga, highest(2), highest(3), ga_row[4]))
+    return merged

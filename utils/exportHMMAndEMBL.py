@@ -92,7 +92,7 @@ from sqlalchemy import select, func, over, cast, text, Integer
 from sqlalchemy.sql import literal_column, over
 from sqlalchemy.orm import aliased
 
-# Dfam admin dependencies -- set PYTHONPATH to include Dfam Schemata/ORMs/python and Lib
+# Dfam admin dependencies -- set PYTHONPATH to include Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib
 try:
     import dfamorm as dfam
     import DfamConfig as dc
@@ -101,7 +101,7 @@ except ImportError as e:
     sys.exit(
         f"Missing Dfam admin dependency: {e}\n"
         "This utility requires internal Dfam libraries.\n"
-        "Add the Dfam Schemata/ORMs/python and Lib directories to PYTHONPATH."
+        "Add the Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib directories to PYTHONPATH."
     )
 
 # Import FamDB

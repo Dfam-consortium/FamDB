@@ -3,6 +3,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## Unreleased (Dfam 5.1)
+### Removed
+- `utils/merge_repbase.py`, `Libraries/RMRBMeta.embl`, `Libraries/RMRB_DUP.txt` and
+  `partition_dfam.py --rep-base`: from Dfam 5.1 on, the Repbase families are part of
+  Dfam itself (curated DF families), so the RepBase RepeatMasker Edition is no longer
+  merged into FamDB.
+### Changed
+- The export writes one threshold (`TH`) line per taxon. Where a taxon has more than one
+  current assembly (Dfam 5.1: GRCh38 and T2T-CHM13 for human), GA, TC and NC are each the
+  highest of its assemblies' values, and the FDR is that of the assembly giving the GA.
+- `famdb_data_loaders.py` also looks for the ORMs in `../Dfam-Schema/ORMs/python` (the
+  Dfam umbrella checkout's name for the former `Schemata`).
+
 ## 3.0.0 - 2026-05-22
 ### Breaking Changes
 - New component-based file format replaces single-dimension partitions. Families

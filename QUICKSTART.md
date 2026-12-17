@@ -1,7 +1,7 @@
 # FamDB Quickstart
 
 This guide covers the minimal steps to install FamDB with Dfam curated consensus
-families, optionally augment with RepBase, and run common queries.
+families and run common queries.
 
 ---
 
@@ -90,48 +90,7 @@ Downloading 2 file(s) to: /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb
 
 ---
 
-## Step 2: Add RepBase families (optional)
-
-RepBase RepeatMasker Edition (20181026) is available from GIRI (<https://www.girinst.org/>).
-After downloading, copy RepBaseRepeatMaskerEdition-20181026.tar.gz to the FamDB installation
-directory and run:
-
-```
-% cp RepBaseRepeatMaskerEdition-20181026.tar.gz FamDB-#.#.#
-% cd FamDB-#.#.#
-% tar zxvf RepBaseRepeatMaskerEdition-20181026.tar.gz
-Libraries/
-Libraries/RMRBSeqs.embl
-Libraries/README.RMRBSeqs
-```
-
-Then merge into the installed FamDB partitions:
-
-```
-% python3 utils/merge_repbase.py
-INFO: Default Libraries directory: /u3/home/rhubley/projects/Claude/FamDB/Libraries
-INFO: Sourcing RMRBMeta.embl from Libraries directory: /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBMeta.embl
-INFO: Sourcing RMRBSeqs.embl from Libraries directory: /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBSeqs.embl
-INFO: Combining /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBMeta.embl + /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBSeqs.embl -> /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRB.embl
-INFO: Reading sequences from /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBSeqs.embl ...
-INFO:   Read 49,011 sequences
-INFO: Reading metadata from /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRBMeta.embl ...
-INFO:   Combined 49,011 records (0 skipped - no sequence)
-INFO: Sourcing RMRB_DUP.txt from Libraries directory: /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRB_DUP.txt
-INFO: Merge needed: 1 new CC partition(s): dfam40.curated.consensus.0.h5
-INFO: Loaded 4,119 exclusion names from /u3/home/rhubley/projects/Claude/FamDB/Libraries/RMRB_DUP.txt
-INFO: Opening FamDB at /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb for writing ...
-INFO:   Taxonomy lookup: 25,026 entries
-INFO: Added 44,852 of 44,852 families
-INFO: Rebuilding pruned taxonomy tree (499 newly-valued nodes)
-INFO: Pruned Tree Updated
-INFO: Finalizing files ...
-INFO: Done. Added 44,852 RepBase families (RepBase version: 20181026).
-```
-
----
-
-## Step 3: Verify the installation
+## Step 2: Verify the installation
 
 ```
 % python3 famdb.py info

@@ -9,12 +9,14 @@ from collections import defaultdict
 
 from sqlalchemy import select
 
+# The ORMs: Dfam-Schema/ORMs/python in the Dfam umbrella checkout (formerly Schemata)
+sys.path.append(os.path.join(os.path.dirname(__file__), "../Dfam-Schema/ORMs/python"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "../Schemata/ORMs/python"))
 import dfamorm as dfam
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../FamDB"))
 from famdb_helper_classes import TaxNode, ClassificationNode, Family
-from famdb_helper_methods import sanitize_name
+from famdb_helper_methods import sanitize_name, merge_species_thresholds
 import logging
 LOGGER = logging.getLogger(__name__)
 
@@ -481,8 +483,8 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     # taxa-specific thresholds - HMM component only
     if is_hmm:
         th_values = []
-        for tax_id, spec_ga, spec_tc, spec_nc, spec_fdr in bd["assembly"].get(
-            record.id, []
+        for tax_id, spec_ga, spec_tc, spec_nc, spec_fdr in merge_species_thresholds(
+            bd["assembly"].get(record.id, [])
         ):
             if record.accession.startswith("DF") and None in (
                 spec_ga,
