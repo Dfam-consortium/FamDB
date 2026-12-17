@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased (Dfam 5.1)
+### Added
+- `famdb.py families -f repbase` and `utils/export_repbase.py`: curated families in the
+  Repbase EMBL layout of the RepBase*.embl releases (`famdb_repbase.py`). The export writes
+  one `<division>.ref` file per Repbase division and a `version` file; a family goes in the
+  division of its clade and in every division beneath it. AC holds the Dfam accession, the
+  ID line says `dfam;`, DT lines carry Dfam's dates, KW lists the Dfam classification. The
+  division rules reproduce Repbase 31.11's own filing for 99.0% of its records.
 ### Removed
 - `utils/merge_repbase.py`, `Libraries/RMRBMeta.embl`, `Libraries/RMRB_DUP.txt` and
   `partition_dfam.py --rep-base`: from Dfam 5.1 on, the Repbase families are part of

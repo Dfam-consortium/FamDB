@@ -145,6 +145,8 @@ Supported formats:
   * 'embl'        : EMBL, including all metadata and the consensus sequence.
   * 'embl_meta'   : Same as 'embl', but with only the metadata included.
   * 'embl_seq'    : Same as 'embl', but with only the sequences included.
+  * 'repbase'     : The Repbase EMBL layout (RepBase*.embl *.ref files), curated
+                    families with a consensus; see utils/export_repbase.py.
 """
 
 SINGLE_FAMILY_FORMATS_EPILOG = """
@@ -163,6 +165,8 @@ Supported formats:
   * 'embl'        : EMBL, including all metadata and the consensus sequence.
   * 'embl_meta'   : Same as 'embl', but with only the metadata included.
   * 'embl_seq'    : Same as 'embl', but with only the sequences included.
+  * 'repbase'     : The Repbase EMBL layout (RepBase*.embl *.ref files), curated
+                    families with a consensus; see utils/export_repbase.py.
 """
 
 MISSING_FILE = """

@@ -66,6 +66,7 @@ from famdb_globals import (
 )
 from famdb_classes import FamDB
 from famdb_helper_methods import filter_curated
+import famdb_repbase
 
 # Exit status when families that apply to a query could not be output (e.g. their
 # partition is not installed): the answer is incomplete, so it is an error.
@@ -499,7 +500,7 @@ def print_families(args, families, header, species=None):
             # Add appropriate comment character to the copyright header lines
             if "hmm" in args.format:
                 copyright_text = re.sub("(?m)^", "#   ", copyright_text)
-            elif "fasta" in args.format:
+            elif "fasta" in args.format or args.format == "repbase":
                 copyright_text = None
             elif "embl" in args.format:
                 copyright_text = re.sub("(?m)^", "CC   ", copyright_text)
@@ -585,6 +586,14 @@ def print_families(args, families, header, species=None):
             entry = family.to_embl(args.db_dir, include_meta=True, include_seq=False)
         elif args.format == "embl_seq":
             entry = family.to_embl(args.db_dir, include_meta=False, include_seq=True)
+        elif args.format == "repbase":
+            # filed under the first of its divisions; utils/export_repbase.py writes
+            # the division files, with a copy in each division the family belongs to
+            if not hasattr(args, "repbase_divisions"):
+                args.repbase_divisions = famdb_repbase.RepbaseDivisions(args.db_dir)
+            files = args.repbase_divisions.files_for_family(family)
+            code = famdb_repbase.CODES[files[0]] if files else "UNC"
+            entry = famdb_repbase.to_repbase(family, args.db_dir, code)
         else:
             raise ValueError("Unimplemented family format: %s" % args.format)
 
@@ -1094,6 +1103,7 @@ famdb.py families --help
         "embl",
         "embl_meta",
         "embl_seq",
+        "repbase",
     ]
     single_family_formats = [f for f in family_formats if f != "hmm_species"]
     family_formats_epilog = FAMILY_FORMATS_EPILOG
