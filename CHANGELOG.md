@@ -11,6 +11,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   division of its clade and in every division beneath it. AC holds the Dfam accession, the
   ID line says `dfam;`, DT lines carry Dfam's dates, KW lists the Dfam classification. The
   division rules reproduce Repbase 31.11's own filing for 99.0% of its records.
+- `utils/export_dfam.py --model-codec gzip|hmmpack`: HMM files can store their models as
+  hmmpack blobs (the file attribute `model_codec` says which; reading them needs the
+  `pyhmmpack` module).
+- The export reads the database's HMMs in either format: gzip (before Dfam 5.1) or
+  hmmpack (`hmm_model_data.hmm` from Dfam 5.1, schema migration 011), detected per model.
+  A model already in the file's codec is stored unchanged (so an hmmpack export from
+  5.1 needs no re-encoding); otherwise it is converted. A model in neither format stops
+  the export with an error instead of being stored.
 ### Removed
 - `utils/merge_repbase.py`, `Libraries/RMRBMeta.embl`, `Libraries/RMRB_DUP.txt` and
   `partition_dfam.py --rep-base`: from Dfam 5.1 on, the Repbase families are part of

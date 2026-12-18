@@ -1,7 +1,6 @@
 import time
 import itertools
 import os
-import gzip
 import json
 import re
 import sys
@@ -17,6 +16,7 @@ import dfamorm as dfam
 sys.path.append(os.path.join(os.path.dirname(__file__), "../FamDB"))
 from famdb_helper_classes import TaxNode, ClassificationNode, Family
 from famdb_helper_methods import sanitize_name, current_assembly_per_taxon
+import famdb_model_codec as model_codec
 import logging
 LOGGER = logging.getLogger(__name__)
 
@@ -456,9 +456,10 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
 def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     """Populate a Family object from a DB record and pre-fetched batch data.
 
-    defer_model_decompress: if True, skip gzip.decompress for the HMM blob -
-    the caller is responsible for decompressing and setting family.model before
-    use.  The blob is available via bd["hmm"].get(record.id).
+    defer_model_decompress: if True, leave the HMM blob undecoded - the caller is
+    responsible for decoding it (famdb_model_codec.from_db / db_text) before use.
+    The blob (gzip before Dfam 5.1, hmmpack from 5.1) is available via
+    bd["hmm"].get(record.id).
     """
     family = Family()
 
@@ -543,7 +544,7 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     if is_hmm:
         hmm_blob = bd["hmm"].get(record.id)
         if hmm_blob and not defer_model_decompress:
-            family.model = gzip.decompress(hmm_blob).decode()
+            family.model = model_codec.db_text(hmm_blob)
         if record.hmm_maxl:
             family.max_length = record.hmm_maxl
         family.is_model_masked = record.model_mask
@@ -586,9 +587,10 @@ def iterate_db_families_by_ids(session, family_ids, is_hmm=True, batch_size=500,
 
     is_hmm: if False, skips HMM blob and per-assembly threshold queries.
     batch_size: number of family IDs per bulk query round-trip.
-    defer_model_decompress: if True (HMM components only), skip gzip.decompress
-    in the worker and yield (Family, raw_gzip_bytes) tuples instead of plain
-    Family objects.  The caller decompresses right before writing to HDF5,
+    defer_model_decompress: if True (HMM components only), skip decoding the HMM
+    in the worker and yield (Family, raw_db_blob) tuples instead of plain Family
+    objects (the blob is gzip before Dfam 5.1, hmmpack from 5.1).  The caller
+    converts it (famdb_model_codec.from_db) right before writing to HDF5,
     keeping pickle files small and saving per-worker CPU.
 
     Logs a per-query timing breakdown at INFO level when the iterator is

@@ -57,8 +57,9 @@
         1. Connects to the DB independently
         2. Fetches full family records by primary key (consensus sequence or HMM
            profile + all annotations/metadata)
-        3. For HMM workers: stores the gzip-compressed HMM blob as-is (defers
-           decompression to Phase 3 to keep pickle files small)
+        3. For HMM workers: stores the database's HMM blob as-is (gzip before
+           Dfam 5.1, hmmpack from 5.1; conversion to the file's codec is left
+           to Phase 3 to keep pickle files small)
         4. Writes a stream of serialized Family objects to a temp .pkl file
 
         Data produced: temporary .pkl files on disk, one per chunk. NOTE: The
@@ -543,12 +544,16 @@ def build_component_from_pickles(
 
     codec = getattr(args, "model_codec", model_codec.GZIP)
     is_hmm_component = component_type in (COMPONENT_CH, COMPONENT_UH)
-    # Recompressing (gzip -> hmmpack) is slow (~0.5-1.5 s a model); a thread pool
-    # does it in parallel (pyhmmpack releases the GIL).  Order is kept.
+    # Each database blob (gzip before Dfam 5.1, hmmpack from 5.1) is converted to
+    # the file's codec by model_codec.from_db: unchanged when the formats match,
+    # else decoded and re-encoded.  Re-encoding is slow (gzip -> hmmpack ~0.5-1.5 s
+    # a model, hmmpack -> gzip a few ms); a thread pool does it in parallel
+    # (pyhmmpack and zlib release the GIL).  Order is kept.
     pool = None
-    if is_hmm_component and codec != model_codec.GZIP:
+    if is_hmm_component:
         pool = ThreadPoolExecutor(max_workers=max(1, getattr(args, "codec_threads", 1)))
     t_codec = 0.0
+    db_formats = defaultdict(int)   # {format of the database blobs: count}
 
     with FamDBLeaf(filename, "w", component_type=component_type, model_codec=codec) as outfile:
         outfile.set_metadata(
@@ -564,9 +569,9 @@ def build_component_from_pickles(
         log_timestamp = outfile.update_changelog(message)
 
         # Stream pickle chunks in order.
-        # HMM items are (Family, raw_gzip_bytes) tuples; the compressed blob is
-        # passed directly to add_family() which stores it as-is in HDF5.
-        # No decompression happens here -- get_family() decompresses on read.
+        # HMM items are (Family, database_blob) tuples; the blob, converted to
+        # the file's codec (from_db, see above), is passed to add_family(), which
+        # stores it as-is in HDF5.  get_family() decompresses on read.
         t_pickle_read = 0.0
         t_hdf5_write = 0.0
         meta_field_totals = defaultdict(int)   # {field_name: total_bytes}
@@ -580,11 +585,15 @@ def build_component_from_pickles(
                 return
             blobs = [b for _f, b in batch]
             if pool is not None:
+                for b in blobs:
+                    if b:
+                        # raises ValueError for a blob of neither format
+                        db_formats[model_codec.db_format(b)] += 1
                 _tc = time.perf_counter()
                 blobs = list(pool.map(
-                    lambda b: model_codec.from_gzip(b, codec) if b else None, blobs))
+                    lambda b: model_codec.from_db(b, codec) if b else None, blobs))
                 t_codec += time.perf_counter() - _tc
-            for (family, _gz), blob in zip(batch, blobs):
+            for (family, _db_blob), blob in zip(batch, blobs):
                 stored_model_bytes += len(blob) if blob else 0
                 _hw = time.perf_counter()
                 # the bytes go straight in (not via family.model, a str
@@ -660,11 +669,14 @@ def build_component_from_pickles(
             hmm_compressed_bytes / count,
         )
     if pool is not None:
-        LOGGER.info("%s: %s %.1f MB from gzip %.1f MB in %.0f s",
-                    label, codec, stored_model_bytes / 1e6, hmm_compressed_bytes / 1e6, t_codec)
+        LOGGER.info("%s: %s %.1f MB from database blobs %.1f MB (%s) in %.0f s",
+                    label, codec, stored_model_bytes / 1e6, hmm_compressed_bytes / 1e6,
+                    ", ".join(f"{n} {f}" for f, n in sorted(db_formats.items())) or "none",
+                    t_codec)
     return {
         "codec": codec,
         "codec_time": t_codec,
+        "db_model_formats": dict(db_formats),
         "stored_model_bytes": stored_model_bytes,
         "families": count,
         "pickle_read_time": t_pickle_read,
@@ -750,9 +762,10 @@ def main():
     )
     parser.add_argument("--model-codec", dest="model_codec", choices=model_codec.CODECS,
                         default=model_codec.GZIP,
-                        help="How HMMs are stored: gzip (the database's bytes) or hmmpack")
+                        help="How HMMs are stored: gzip or hmmpack (database models in "
+                             "the other format are converted)")
     parser.add_argument("--codec-threads", dest="codec_threads", type=int, default=8,
-                        help="Threads per HMM file recompressing models (--model-codec hmmpack)")
+                        help="Threads per HMM file converting models between gzip and hmmpack")
     parser.add_argument("--workers", type=int, default=None,
                         help="Max parallel pickle workers (default: cpu_count). "
                              "Reduce to limit memory usage.")

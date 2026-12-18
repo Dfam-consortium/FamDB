@@ -529,7 +529,7 @@ Families/
   DF/                         curated families (DF accessions), binned by prefix
     <XX>/
       <accession>             dataset (0-length placeholder); metadata as HDF5 attrs
-      <accession>.model       uint8[] gzip-compressed HMM bytes (HMM files only)
+      <accession>.model       uint8[] compressed HMM bytes, gzip or hmmpack (HMM files only)
   DR/                         uncurated families (DR accessions), binned by prefix
     ...
   Aux/                        auxiliary families
@@ -586,7 +586,7 @@ omitted (e.g. consensus fields are absent from HMM files and vice versa).
 
 | Field | Type | Description |
 |:------|:-----|:------------|
-| `<acc>.model` | uint8[] | Gzip-compressed HMMER profile (sibling dataset) |
+| `<acc>.model` | uint8[] | Compressed HMMER profile, gzip or hmmpack (sibling dataset) |
 | `max_length` | int | Maximum target length for the HMM |
 | `is_model_masked` | bool | Whether the model has been masked |
 | `seed_count` | int | Number of seed sequences used to build the HMM |
@@ -595,8 +595,12 @@ omitted (e.g. consensus fields are absent from HMM files and vice versa).
 | `taxa_thresholds` | str | Species-specific GA/TC/NC score thresholds (TH lines) |
 | `general_cutoff` | float | General gathering threshold score |
 
-The HMM model is stored as a gzip-compressed `uint8` dataset named
+The HMM model is stored as a compressed `uint8` dataset named
 `<accession>.model` as a sibling to the family dataset, rather than as an
-attribute. This means the model bytes are never decompressed during metadata
+attribute. The file's `model_codec` attribute says how: `gzip` (the default,
+and what files without the attribute use) or `hmmpack` (`export_dfam.py
+--model-codec hmmpack`; reading needs the `pyhmmpack` module). The export
+takes each model from the database's `hmm_model_data.hmm`, which is hmmpack
+from Dfam 5.1 and gzip before, and converts it only when the two differ. This means the model bytes are never decompressed during metadata
 queries -- decompression only occurs when the model content is explicitly
 requested.
