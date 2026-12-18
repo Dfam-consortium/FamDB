@@ -482,6 +482,45 @@ def _metadata_field_sizes(family):
     return sizes
 
 
+def imported_families(args, component_type, nodes, tax_lookup):
+    """
+    The --from-embl and --from-hmm families for one component partition.
+
+    They are curated families (Supplemental.embl): EMBL families (consensus
+    only) go in the curated consensus component, HMM-file families in the
+    curated HMM component, each in the partitions whose node set holds one
+    of the family's clades.  Nothing goes in an uncurated component.
+    (FamDB.read_embl_families keeps any family whose clade is in the
+    taxonomy, so the partition filter is applied here.)
+    """
+    if component_type == COMPONENT_CC:
+        sources = [(FamDB.read_embl_families, f) for f in args.from_embl]
+    elif component_type == COMPONENT_CH:
+        sources = [(read_hmm_families, f) for f in args.from_hmm]
+    else:
+        return
+    node_set = set(nodes)
+    for reader, filename in sources:
+        for family in reader(filename, tax_lookup, nodes):
+            if node_set.intersection(family.clades):
+                yield family
+
+
+def move_into_famdb_dir(out_str):
+    """
+    Move the export's files, written as <out_str>.*.h5, into the directory
+    <out_str> (absolute or relative to the working directory) and return it.
+    """
+    famdb_dir = out_str
+    src_dir = os.path.dirname(out_str) or "."
+    prefix = os.path.basename(out_str) + "."
+    os.makedirs(famdb_dir, exist_ok=True)
+    for file in os.listdir(src_dir):
+        if file.startswith(prefix) and file.endswith(".h5"):
+            shutil.move(os.path.join(src_dir, file), os.path.join(famdb_dir, file))
+    return famdb_dir
+
+
 def build_component_from_pickles(
     args, component_type, partition_num, chunk_files,
     out_str, nodes, metadata, tax_lookup
@@ -489,8 +528,8 @@ def build_component_from_pickles(
     """
     Stream through sorted pickle chunk files and write a single HDF5 leaf file.
 
-    Also appends any --from-embl and --from-hmm families that belong to this
-    partition's node set, matching the behaviour of the old export_families().
+    Also appends the --from-embl and --from-hmm families that belong here
+    (imported_families()).
     """
     curated_str, model_str = COMPONENT_FILE_PARTS[component_type]
     filename = f"{out_str}.{curated_str}.{model_str}.{partition_num}.h5"
@@ -530,10 +569,10 @@ def build_component_from_pickles(
                         item = pickle.load(pf)
                         t_pickle_read += time.perf_counter() - _pr
 
+                        blob = None
                         if isinstance(item, tuple):
                             family, blob = item
                             if blob:
-                                family.model = blob  # keep as compressed bytes
                                 hmm_compressed_bytes += len(blob)
                         else:
                             family = item
@@ -542,23 +581,18 @@ def build_component_from_pickles(
                             meta_field_totals[field] += sz
 
                         _hw = time.perf_counter()
-                        outfile.add_family(family)
+                        # the gzip bytes go straight in (not via family.model,
+                        # a str field: that would store their repr)
+                        outfile.add_family(family, model_blob=blob or None)
                         t_hdf5_write += time.perf_counter() - _hw
                         count += 1
                     except EOFError:
                         break
 
-        # EMBL file imports (typically /dev/null in production)
-        for embl_file in args.from_embl:
-            for family in FamDB.read_embl_families(embl_file, tax_lookup, nodes):
-                outfile.add_family(family)
-                count += 1
-
-        # HMM file imports
-        for hmm_file in args.from_hmm:
-            for family in read_hmm_families(hmm_file, tax_lookup, nodes):
-                outfile.add_family(family)
-                count += 1
+        # --from-embl / --from-hmm families (e.g. Supplemental.embl)
+        for family in imported_families(args, component_type, nodes, tax_lookup):
+            outfile.add_family(family)
+            count += 1
 
         delta = str(datetime.timedelta(seconds=int(time.perf_counter() - start)))
         outfile._verify_change(log_timestamp, message)
@@ -1147,12 +1181,8 @@ def main():
         root.write_partition_cache(partition_cache)
 
     # --- Move all files to output directory ---
-    famdb_dir = f"./{out_str}"
-    LOGGER.info(f"Moving files to {famdb_dir}")
-    os.makedirs(famdb_dir, exist_ok=True)
-    for file in os.listdir("."):
-        if file.startswith(os.path.basename(out_str)) and file.endswith(".h5"):
-            shutil.move(f"./{file}", f"{famdb_dir}/{file}")
+    LOGGER.info(f"Moving files to {out_str}")
+    famdb_dir = move_into_famdb_dir(out_str)
 
     # --- Build pruned tree ---
     LOGGER.info(f"Building pruned tree in {famdb_dir}")

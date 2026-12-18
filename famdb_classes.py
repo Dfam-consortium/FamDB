@@ -330,8 +330,13 @@ class FamDBLeaf:
         return True
 
     # no @_change_logger here to avoid 1000s of history logs. it is called in the methods that call add_family
-    def add_family(self, family):
+    def add_family(self, family, model_blob=None):
         """Adds the family described by 'family' to the database.
+
+        'model_blob' is the HMM already gzip-compressed (the export passes the
+        database's bytes through unchanged); it takes the place of family.model.
+        Family.model is a str field, so gzip bytes assigned to it become their
+        repr: earlier exports stored gzip(repr(gzip(model))) that way.
 
         Fields not relevant to this file's component_type are stripped before
         writing so that consensus files never store pHMM data and vice versa.
@@ -351,6 +356,8 @@ class FamDBLeaf:
 
         consensus_val = family.consensus if is_consensus or not self.component_type else None
         model_val = family.model if is_hmm or not self.component_type else None
+        if model_blob is not None and (is_hmm or not self.component_type):
+            model_val = bytes(model_blob)
 
         # Increment counts
         if consensus_val:
@@ -385,8 +392,8 @@ class FamDBLeaf:
                 dset.attrs[k] = value
 
         # Store HMM model as a gzip-compressed uint8 dataset alongside the
-        # family dataset.  family.model may already be raw gzip bytes (from
-        # the export pickle path) or a plain string (from EMBL/HMM file import).
+        # family dataset: model_blob as given (export pickle path), or
+        # family.model (text, from EMBL/HMM file import) compressed here.
         if model_val is not None:
             if isinstance(model_val, bytes):
                 compressed = model_val          # already gzip bytes from pickle
