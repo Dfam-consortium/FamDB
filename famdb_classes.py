@@ -9,6 +9,7 @@ import h5py
 import numpy
 
 from famdb_helper_classes import Family, TaxNode
+import famdb_model_codec as model_codec_mod
 import logging
 LOGGER = logging.getLogger(__name__)
 
@@ -69,7 +70,9 @@ class FamDBLeaf:
 
     dtype_str = h5py.special_dtype(vlen=str)
 
-    def __init__(self, filename, mode="r", component_type=None):
+    def __init__(self, filename, mode="r", component_type=None, model_codec=None):
+        """'model_codec' (mode "w"): how HMMs are stored, famdb_model_codec.GZIP
+        (the default) or HMMPACK; recorded in the file."""
         if mode == "r":
             reading = True
 
@@ -102,6 +105,9 @@ class FamDBLeaf:
             )
             sys.exit(1)
 
+        if reading:
+            self.model_codec = model_codec_mod.file_codec(self.file)
+
         if self.mode == "w":
             self.seen = {}
             self.added = {"consensus": 0, "hmm": 0}
@@ -112,6 +118,10 @@ class FamDBLeaf:
                 self.file.attrs["component_type"] = component_type
             else:
                 self.component_type = None
+            self.model_codec = model_codec or model_codec_mod.GZIP
+            if self.model_codec not in model_codec_mod.CODECS:
+                raise ValueError(f"Invalid model_codec '{model_codec}'. Expected one of {model_codec_mod.CODECS}")
+            self.file.attrs[model_codec_mod.CODEC_ATTR] = self.model_codec
             self.__write_metadata()
             # ensure lookups exist to avoid random breaking depending on the export data
             self.file.require_group(GROUP_LOOKUP_BYNAME)
@@ -333,8 +343,8 @@ class FamDBLeaf:
     def add_family(self, family, model_blob=None):
         """Adds the family described by 'family' to the database.
 
-        'model_blob' is the HMM already gzip-compressed (the export passes the
-        database's bytes through unchanged); it takes the place of family.model.
+        'model_blob' is the HMM already compressed with this file's codec (the
+        export passes them in); it takes the place of family.model.
         Family.model is a str field, so gzip bytes assigned to it become their
         repr: earlier exports stored gzip(repr(gzip(model))) that way.
 
@@ -391,14 +401,15 @@ class FamDBLeaf:
             if value:
                 dset.attrs[k] = value
 
-        # Store HMM model as a gzip-compressed uint8 dataset alongside the
-        # family dataset: model_blob as given (export pickle path), or
-        # family.model (text, from EMBL/HMM file import) compressed here.
+        # Store the HMM as a uint8 dataset alongside the family dataset,
+        # compressed with the file's codec (famdb_model_codec): model_blob as
+        # given (export pickle path), or family.model (text, from EMBL/HMM file
+        # import) compressed here.
         if model_val is not None:
             if isinstance(model_val, bytes):
-                compressed = model_val          # already gzip bytes from pickle
+                compressed = model_val
             else:
-                compressed = gzip.compress(model_val.encode())
+                compressed = model_codec_mod.compress(model_val, self.model_codec)
             blob = numpy.frombuffer(compressed, dtype=numpy.uint8)
             dset.parent.create_dataset(
                 family.accession + ".model",

@@ -134,7 +134,7 @@ import os
 import shutil
 import h5py
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import traceback
 
 # Import SQLAlchemy
@@ -144,6 +144,7 @@ from sqlalchemy.orm import sessionmaker
 # Import FamDB
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from famdb_classes import FamDB, FamDBLeaf, FamDBRoot
+import famdb_model_codec as model_codec
 LOGGER = logging.getLogger(__name__)
 
 from famdb_globals import (
@@ -540,7 +541,16 @@ def build_component_from_pickles(
     start = time.perf_counter()
     count = 0
 
-    with FamDBLeaf(filename, "w", component_type=component_type) as outfile:
+    codec = getattr(args, "model_codec", model_codec.GZIP)
+    is_hmm_component = component_type in (COMPONENT_CH, COMPONENT_UH)
+    # Recompressing (gzip -> hmmpack) is slow (~0.5-1.5 s a model); a thread pool
+    # does it in parallel (pyhmmpack releases the GIL).  Order is kept.
+    pool = None
+    if is_hmm_component and codec != model_codec.GZIP:
+        pool = ThreadPoolExecutor(max_workers=max(1, getattr(args, "codec_threads", 1)))
+    t_codec = 0.0
+
+    with FamDBLeaf(filename, "w", component_type=component_type, model_codec=codec) as outfile:
         outfile.set_metadata(
             part_key,
             metadata[META_FILE_INFO],
@@ -561,6 +571,29 @@ def build_component_from_pickles(
         t_hdf5_write = 0.0
         meta_field_totals = defaultdict(int)   # {field_name: total_bytes}
         hmm_compressed_bytes = 0
+        stored_model_bytes = 0
+        batch = []
+
+        def write_batch():
+            nonlocal t_codec, t_hdf5_write, count, stored_model_bytes
+            if not batch:
+                return
+            blobs = [b for _f, b in batch]
+            if pool is not None:
+                _tc = time.perf_counter()
+                blobs = list(pool.map(
+                    lambda b: model_codec.from_gzip(b, codec) if b else None, blobs))
+                t_codec += time.perf_counter() - _tc
+            for (family, _gz), blob in zip(batch, blobs):
+                stored_model_bytes += len(blob) if blob else 0
+                _hw = time.perf_counter()
+                # the bytes go straight in (not via family.model, a str
+                # field: that would store their repr)
+                outfile.add_family(family, model_blob=blob or None)
+                t_hdf5_write += time.perf_counter() - _hw
+                count += 1
+            batch.clear()
+
         for chunk_path in sorted(chunk_files):
             with open(chunk_path, "rb") as pf:
                 while True:
@@ -568,26 +601,26 @@ def build_component_from_pickles(
                         _pr = time.perf_counter()
                         item = pickle.load(pf)
                         t_pickle_read += time.perf_counter() - _pr
-
-                        blob = None
-                        if isinstance(item, tuple):
-                            family, blob = item
-                            if blob:
-                                hmm_compressed_bytes += len(blob)
-                        else:
-                            family = item
-
-                        for field, sz in _metadata_field_sizes(family).items():
-                            meta_field_totals[field] += sz
-
-                        _hw = time.perf_counter()
-                        # the gzip bytes go straight in (not via family.model,
-                        # a str field: that would store their repr)
-                        outfile.add_family(family, model_blob=blob or None)
-                        t_hdf5_write += time.perf_counter() - _hw
-                        count += 1
                     except EOFError:
                         break
+
+                    blob = None
+                    if isinstance(item, tuple):
+                        family, blob = item
+                        if blob:
+                            hmm_compressed_bytes += len(blob)
+                    else:
+                        family = item
+
+                    for field, sz in _metadata_field_sizes(family).items():
+                        meta_field_totals[field] += sz
+
+                    batch.append((family, blob))
+                    if len(batch) >= 256:
+                        write_batch()
+        write_batch()
+        if pool is not None:
+            pool.shutdown()
 
         # --from-embl / --from-hmm families (e.g. Supplemental.embl)
         for family in imported_families(args, component_type, nodes, tax_lookup):
@@ -626,7 +659,13 @@ def build_component_from_pickles(
             hmm_compressed_bytes / 1e6,
             hmm_compressed_bytes / count,
         )
+    if pool is not None:
+        LOGGER.info("%s: %s %.1f MB from gzip %.1f MB in %.0f s",
+                    label, codec, stored_model_bytes / 1e6, hmm_compressed_bytes / 1e6, t_codec)
     return {
+        "codec": codec,
+        "codec_time": t_codec,
+        "stored_model_bytes": stored_model_bytes,
         "families": count,
         "pickle_read_time": t_pickle_read,
         "hdf5_write_time": t_hdf5_write,
@@ -709,6 +748,11 @@ def main():
             "Equivalent to --min-init without the sequencing-artifacts rename."
         ),
     )
+    parser.add_argument("--model-codec", dest="model_codec", choices=model_codec.CODECS,
+                        default=model_codec.GZIP,
+                        help="How HMMs are stored: gzip (the database's bytes) or hmmpack")
+    parser.add_argument("--codec-threads", dest="codec_threads", type=int, default=8,
+                        help="Threads per HMM file recompressing models (--model-codec hmmpack)")
     parser.add_argument("--workers", type=int, default=None,
                         help="Max parallel pickle workers (default: cpu_count). "
                              "Reduce to limit memory usage.")

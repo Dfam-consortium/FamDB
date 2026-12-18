@@ -9,6 +9,7 @@ from famdb_globals import (
     dfam_acc_pat,
 )
 from famdb_helper_classes import Family
+import famdb_model_codec as model_codec
 
 
 def accession_bin(acc):
@@ -70,13 +71,14 @@ def get_family(entry):
     model_key = entry.name.split("/")[-1] + ".model"
     if model_key in entry.parent:
         compressed = entry.parent[model_key][()].tobytes()
-        decoded = gzip.decompress(compressed).decode()
+        codec = model_codec.file_codec(entry.file)
+        decoded = model_codec.decompress(compressed, codec)
         # Handle the case where str(gzip_bytes) was accidentally stored instead
         # of the raw bytes, producing gzip(repr(gzip(HMMER3))).  One layer of
         # gzip is already stripped above; if the result looks like a bytes repr
         # we use ast.literal_eval to recover the actual bytes and decompress once
         # more to reach the original HMMER3 text.
-        if decoded.startswith("b'") or decoded.startswith('b"'):
+        if codec == model_codec.GZIP and (decoded.startswith("b'") or decoded.startswith('b"')):
             try:
                 inner = ast.literal_eval(decoded)  # repr-string -> bytes
                 decoded = gzip.decompress(inner).decode()
