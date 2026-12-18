@@ -60,6 +60,8 @@ from famdb_helper_methods import (
     filter_defined_search_stages,
     filter_name,
     get_family,
+    pending_model,
+    set_pending_model,
     accession_bin,
     is_fasta,
 )
@@ -455,12 +457,12 @@ class FamDBLeaf:
         return False
 
     # Family Getters --------------------------------------------------------------------------
-    def get_family_by_accession(self, accession):
-        """Returns the family with the given accession."""
+    def get_family_by_accession(self, accession, decode=True):
+        """Returns the family with the given accession (decode: see get_family)."""
         path = accession_bin(accession)
         if path in self.file:
             entry = self.file[path].get(accession)
-            return get_family(entry)
+            return get_family(entry, decode)
         return None
 
     def get_family_by_name(self, name):
@@ -615,15 +617,19 @@ class FamDBRoot(FamDBLeaf):
         """
         failure = ("Not Found", "N/A")
 
-        nodes = self.file[GROUP_NODES]
-        node = nodes.get(str(tax_id))
-        if not node:
-            return failure
-
-        names = [
-            [name.decode() for name in name_pair]
-            for name_pair in node[DATA_TAXANAMES][:]
-        ]
+        # The names cache read at open time holds every node's names; reading the
+        # node from the file instead cost ~0.4 ms a call, and HMM output looks up a
+        # name for every TH line (210,000 for the human library).
+        names = getattr(self, "names_dump", {}).get(str(tax_id))
+        if names is None:
+            nodes = self.file[GROUP_NODES]
+            node = nodes.get(str(tax_id))
+            if not node:
+                return failure
+            names = [
+                [name.decode() for name in name_pair]
+                for name_pair in node[DATA_TAXANAMES][:]
+            ]
         partition = self.partition_cache.get(str(tax_id))
 
         if names:
@@ -1669,15 +1675,16 @@ Total HMMs present               : {counts["hmm"]}
         Delegates to the root file's Lookup/ByTaxon, which covers all families."""
         return self.files[0].get_families_for_taxon(tax_id, curated_only, uncurated_only)
 
-    def get_family_by_accession(self, accession, component=None):
+    def get_family_by_accession(self, accession, component=None, decode=True):
         """Returns the family record for 'accession'.
 
         If 'component' is specified, only that component's files are searched.
         Otherwise all loaded files are searched (consensus files first, then hmm).
+        decode=False leaves the model undecoded (see famdb_helper_methods.get_family).
         """
         if component is not None:
             for leaf in self.components.get(component, {}).values():
-                fam = leaf.get_family_by_accession(accession)
+                fam = leaf.get_family_by_accession(accession, decode)
                 if fam:
                     return fam
             return None
@@ -1690,12 +1697,12 @@ Total HMMs present               : {counts["hmm"]}
             list(self.components[COMPONENT_UH].values())
         )
         for leaf in search_order:
-            fam = leaf.get_family_by_accession(accession)
+            fam = leaf.get_family_by_accession(accession, decode)
             if fam:
                 return fam
         return None
 
-    def get_family_by_accession_merged(self, accession):
+    def get_family_by_accession_merged(self, accession, decode=True):
         """Returns a Family built from consensus metadata merged with pHMM model data.
 
         Loads the consensus record for full metadata+sequence, then overlays
@@ -1706,13 +1713,16 @@ Total HMMs present               : {counts["hmm"]}
         fam = self.get_family_by_accession(accession, component=COMPONENT_CC) or \
               self.get_family_by_accession(accession, component=COMPONENT_UC)
         if fam is None:
-            return self.get_family_by_accession(accession)
+            return self.get_family_by_accession(accession, decode=decode)
 
         # Overlay model from hmm file if available
-        hmm_fam = self.get_family_by_accession(accession, component=COMPONENT_CH) or \
-                  self.get_family_by_accession(accession, component=COMPONENT_UH)
-        if hmm_fam and hmm_fam.model:
-            fam.model = hmm_fam.model
+        hmm_fam = self.get_family_by_accession(accession, component=COMPONENT_CH, decode=decode) or \
+                  self.get_family_by_accession(accession, component=COMPONENT_UH, decode=decode)
+        if hmm_fam and (hmm_fam.model or pending_model(hmm_fam)):
+            if hmm_fam.model:
+                fam.model = hmm_fam.model
+            else:
+                set_pending_model(fam, pending_model(hmm_fam))
             if hmm_fam.taxa_thresholds:
                 fam.taxa_thresholds = hmm_fam.taxa_thresholds
             if hmm_fam.general_cutoff:

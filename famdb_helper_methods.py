@@ -1,5 +1,7 @@
 import ast
 import gzip
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import re
 import h5py
 import numpy
@@ -32,8 +34,9 @@ def accession_bin(acc):
     return path
 
 
-def get_family(entry):
-    """Builds a Family from db data"""
+def get_family(entry, decode=True):
+    """Builds a Family from db data. decode=False leaves a stored model undecoded:
+    family.model stays None and finish_model(family) decodes it later."""
     if not entry:
         return None
 
@@ -66,27 +69,73 @@ def get_family(entry):
                     pass  # leave as-is; to_dfam_hmm will handle or skip
         setattr(family, k, value)
 
-    # Preferred storage (current format): gzip-compressed sibling dataset.
-    # This overrides anything that may have been read from attrs above.
+    # Preferred storage (current format): a sibling dataset compressed with the
+    # file's codec. This overrides anything that may have been read from attrs above.
     model_key = entry.name.split("/")[-1] + ".model"
     if model_key in entry.parent:
         compressed = entry.parent[model_key][()].tobytes()
         codec = model_codec.file_codec(entry.file)
-        decoded = model_codec.decompress(compressed, codec)
-        # Handle the case where str(gzip_bytes) was accidentally stored instead
-        # of the raw bytes, producing gzip(repr(gzip(HMMER3))).  One layer of
-        # gzip is already stripped above; if the result looks like a bytes repr
-        # we use ast.literal_eval to recover the actual bytes and decompress once
-        # more to reach the original HMMER3 text.
-        if codec == model_codec.GZIP and (decoded.startswith("b'") or decoded.startswith('b"')):
-            try:
-                inner = ast.literal_eval(decoded)  # repr-string -> bytes
-                decoded = gzip.decompress(inner).decode()
-            except Exception:
-                pass  # leave as-is; to_dfam_hmm will handle or skip
-        family.model = decoded
+        if decode:
+            family.model = decode_model(compressed, codec)
+        else:
+            set_pending_model(family, (compressed, codec))
 
     return family
+
+
+def decode_model(compressed, codec):
+    """HMMER3 text of a stored model."""
+    decoded = model_codec.decompress(compressed, codec)
+    # Handle the case where str(gzip_bytes) was accidentally stored instead of the
+    # raw bytes, producing gzip(repr(gzip(HMMER3))) (Dfam 5.1 test exports before
+    # FamDB e9f51c6): recover the bytes with ast.literal_eval and decompress again.
+    if codec == model_codec.GZIP and (decoded.startswith("b'") or decoded.startswith('b"')):
+        try:
+            inner = ast.literal_eval(decoded)  # repr-string -> bytes
+            decoded = gzip.decompress(inner).decode()
+        except Exception:
+            pass  # leave as-is; to_dfam_hmm will handle or skip
+    return decoded
+
+
+# A model read but not yet decoded rides on the Family as a private attribute, not a
+# metadata field (Family only accepts its META_FIELDS, and add_family writes those).
+_PENDING = "_pending_model"
+
+
+def set_pending_model(family, pending):
+    object.__setattr__(family, _PENDING, pending)
+
+
+def pending_model(family):
+    """The (compressed, codec) of a model not yet decoded, or None."""
+    return family.__dict__.get(_PENDING)
+
+
+def finish_model(family):
+    """Decode a pending model into family.model; returns the family."""
+    pending = family.__dict__.pop(_PENDING, None)
+    if pending is not None:
+        family.model = decode_model(*pending)
+    return family
+
+
+def ordered_prefetch(fn, items, threads, window=None):
+    """Yield fn(item) for each item, in order, computing up to 'window' of them ahead
+    in 'threads' threads. Worth it where fn spends its time outside the GIL, as model
+    decoding does (zlib and pyhmmpack release it). threads <= 1: plain map."""
+    if threads <= 1:
+        yield from map(fn, items)
+        return
+    window = window or 4 * threads
+    with ThreadPoolExecutor(threads) as pool:
+        pending = deque()
+        for item in items:
+            pending.append(pool.submit(fn, item))
+            if len(pending) >= window:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 def families_iterator(g, prefix=""):

@@ -65,7 +65,7 @@ from famdb_globals import (
     resolve_db_dir,
 )
 from famdb_classes import FamDB
-from famdb_helper_methods import filter_curated
+from famdb_helper_methods import filter_curated, finish_model, ordered_prefetch, pending_model
 import famdb_repbase
 
 # Exit status when families that apply to a query could not be output (e.g. their
@@ -797,15 +797,19 @@ def command_families(args):
     missing_accessions = []
     without_models = []  # found, but with no HMM: maybe its partition is not installed
 
+    # Families are read here, in order, with their models left undecoded; --threads
+    # threads decode them ahead of the output. Only the decoding runs in parallel:
+    # zlib and pyhmmpack release the GIL, while h5py reads hold it (and threading
+    # those too made the human library three times slower).
     def getter_checked(acc):
-        fam = getter(acc)
+        fam = getter(acc, decode=False)
         if fam is None:
             missing_accessions.append(acc)
-        elif is_hmm and fam.model is None:
+        elif is_hmm and fam.model is None and pending_model(fam) is None:
             without_models.append(fam)
         return fam
 
-    families = filter(None, map(getter_checked, accessions))
+    families = ordered_prefetch(finish_model, filter(None, map(getter_checked, accessions)), args.threads)
 
     header = True if accessions else False
     print_families(args, families, header, target_id)
@@ -1178,6 +1182,12 @@ with a given clade, optionally filtered by additional criteria",
         "--require-general-threshold",
         action="store_true",
         help="skip families missing general thresholds (and log their accessions at the debug log level)",
+    )
+    p_families.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+        help="threads that decode HMMs ahead of the output (default 4; 1 = none)",
     )
     p_families.add_argument(
         "term",
