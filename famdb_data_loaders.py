@@ -16,7 +16,7 @@ import dfamorm as dfam
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../FamDB"))
 from famdb_helper_classes import TaxNode, ClassificationNode, Family
-from famdb_helper_methods import sanitize_name, merge_species_thresholds
+from famdb_helper_methods import sanitize_name, current_assembly_per_taxon
 import logging
 LOGGER = logging.getLogger(__name__)
 
@@ -178,6 +178,26 @@ def load_classification(session):
     return nodes
 
 
+_CURRENT_ASSEMBLY_IDS = {}
+
+
+def _current_assembly_ids(session):
+    """Ids of the assemblies whose thresholds go into TH lines, one per taxon
+    (current_assembly_per_taxon); read once per database."""
+    url = str(session.get_bind().url)
+    if url not in _CURRENT_ASSEMBLY_IDS:
+        rows = session.execute(
+            select(
+                dfam.Assembly.id,
+                dfam.Assembly.dfam_taxdb_tax_id,
+                dfam.Assembly.visible,
+                dfam.Assembly.release_date,
+            )
+        )
+        _CURRENT_ASSEMBLY_IDS[url] = sorted(current_assembly_per_taxon(rows).values())
+    return _CURRENT_ASSEMBLY_IDS[url]
+
+
 def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
                       families_with_features=None):
     """Fire one bulk query per relationship type for a list of family records.
@@ -239,11 +259,13 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
         )
     _acc("q_buffer_stages", _ts)
 
-    # taxa-specific thresholds - HMM component only
+    # taxa-specific thresholds - HMM component only, from each taxon's most current
+    # assembly (current_assembly_per_taxon), so at most one row per taxon
     # {family_id: [(tax_id, ga, tc, nc, fdr), ...]}
     assembly_map = defaultdict(list)
     if is_hmm:
         _ts = _t0()
+        current_ids = _current_assembly_ids(session)
         for row in session.execute(
             select(
                 dfam.FamilyAssemblyData.family_id,
@@ -255,6 +277,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             )
             .where(dfam.FamilyAssemblyData.family_id.in_(ids))
             .where(dfam.Assembly.id == dfam.FamilyAssemblyData.assembly_id)
+            .where(dfam.FamilyAssemblyData.assembly_id.in_(current_ids))
         ):
             assembly_map[row.family_id].append(
                 (
@@ -483,9 +506,7 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     # taxa-specific thresholds - HMM component only
     if is_hmm:
         th_values = []
-        for tax_id, spec_ga, spec_tc, spec_nc, spec_fdr in merge_species_thresholds(
-            bd["assembly"].get(record.id, [])
-        ):
+        for tax_id, spec_ga, spec_tc, spec_nc, spec_fdr in bd["assembly"].get(record.id, []):
             if record.accession.startswith("DF") and None in (
                 spec_ga,
                 spec_tc,

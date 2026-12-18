@@ -1,38 +1,39 @@
 import unittest
+from datetime import datetime
 
-from famdb_helper_methods import merge_species_thresholds
+from famdb_helper_methods import current_assembly_per_taxon
 
 
-class TestMergeSpeciesThresholds(unittest.TestCase):
-    def test_one_row_per_taxon_is_unchanged(self):
-        rows = [(9606, 20.1, 30.2, 19.9, 0.002), (10090, 25.0, 31.0, 24.5, 0.001)]
-        self.assertEqual(merge_species_thresholds(rows), rows)
+class TestCurrentAssemblyPerTaxon(unittest.TestCase):
+    """One TH line per taxon, from its most current assembly (the user, 2026-12-18)."""
 
-    def test_two_assemblies_of_one_taxon_take_the_highest_of_each(self):
-        # DF000000242 in Dfam 5.1: GRCh38, then T2T-CHM13 (GA, TC and NC as stored)
-        rows = [(9606, 10.85, 94.7, 10.8, 0.002), (9606, 40.75, 107.2, 40.7, 0.0019)]
-        self.assertEqual(merge_species_thresholds(rows), [(9606, 40.75, 107.2, 40.7, 0.0019)])
+    def test_human_in_dfam_5_1(self):
+        # (id, tax_id, visible, release_date) as in dfam_build: two current, one retired
+        rows = [
+            (101, 9606, 1, datetime(2022, 2, 3)),    # GCF_000001405.40, GRCh38.p14
+            (102, 9606, 1, datetime(2022, 1, 24)),   # GCF_009914755.1, T2T-CHM13v2.0
+            (7, 9606, 0, datetime(2022, 1, 24)),     # hs1, retired
+        ]
+        self.assertEqual(current_assembly_per_taxon(rows), {9606: 101})
 
-    def test_the_highest_values_can_come_from_different_rows(self):
-        # DF000000187: GA and NC from T2T, TC from GRCh38; the FDR goes with the GA
-        rows = [(9606, 24.25, 109.8, 24.2, 0.0015), (9606, 51.15, 73.6, 51.1, 0.002)]
-        self.assertEqual(merge_species_thresholds(rows), [(9606, 51.15, 109.8, 51.1, 0.002)])
+    def test_current_beats_a_newer_retired_assembly(self):
+        rows = [(1, 7955, 0, datetime(2030, 1, 1)), (2, 7955, 1, datetime(2014, 9, 1))]
+        self.assertEqual(current_assembly_per_taxon(rows), {7955: 2})
 
-    def test_taxa_keep_the_order_of_their_first_row(self):
-        rows = [(9606, 1.0, 3.0, 0.5, 0.1), (7227, 2.0, 4.0, 1.0, 0.2), (9606, 1.5, 2.5, 0.4, 0.3)]
-        self.assertEqual(
-            merge_species_thresholds(rows),
-            [(9606, 1.5, 3.0, 0.5, 0.3), (7227, 2.0, 4.0, 1.0, 0.2)],
-        )
+    def test_retired_only_taxon_keeps_its_newest(self):
+        rows = [(3, 9544, 0, None), (4, 9544, 0, datetime(2019, 1, 1)), (5, 9544, 0, datetime(2015, 1, 1))]
+        self.assertEqual(current_assembly_per_taxon(rows), {9544: 4})
 
-    def test_missing_values_are_passed_over(self):
-        rows = [(9606, None, None, None, None), (9606, 12.0, 30.0, 11.0, 0.002)]
-        self.assertEqual(merge_species_thresholds(rows), [(9606, 12.0, 30.0, 11.0, 0.002)])
-        rows = [(9606, None, None, None, None), (9606, None, None, None, None)]
-        self.assertEqual(merge_species_thresholds(rows), [(9606, None, None, None, None)])
+    def test_no_dates_then_highest_id(self):
+        rows = [(8, 9615, 0, None), (9, 9615, 0, None)]
+        self.assertEqual(current_assembly_per_taxon(rows), {9615: 9})
 
-    def test_no_rows(self):
-        self.assertEqual(merge_species_thresholds([]), [])
+    def test_each_taxon_on_its_own(self):
+        rows = [(1, 9606, 1, datetime(2022, 2, 3)), (2, 10090, 1, None), (3, 10090, 0, datetime(2020, 1, 1))]
+        self.assertEqual(current_assembly_per_taxon(rows), {9606: 1, 10090: 2})
+
+    def test_no_assemblies(self):
+        self.assertEqual(current_assembly_per_taxon([]), {})
 
 
 try:  # the loader needs SQLAlchemy and the Dfam ORMs (the Dfam admin environment)
@@ -42,29 +43,40 @@ except ImportError:
 
 
 @unittest.skipIf(famdb_data_loaders is None, "needs SQLAlchemy and the Dfam ORMs")
-class TestLoaderWritesOneThresholdPerTaxon(unittest.TestCase):
-    def test_two_human_assemblies_give_one_human_line(self):
-        from collections import defaultdict
+class TestLoaderThresholds(unittest.TestCase):
+    def record(self):
         from types import SimpleNamespace
-
-        record = SimpleNamespace(
+        return SimpleNamespace(
             id=1, name="L1M3e_5end", accession="DF000000242", title="t", version=1,
             consensus="ACGT", length=4, description="d", date_created=None,
             date_modified=None, refineable=0, target_site_cons=None,
             hmm_general_threshold=191.15, classification_id=None, hmm_maxl=None,
             model_mask=0,
         )
+
+    def test_rows_become_th_lines_in_order(self):
+        from collections import defaultdict
         bd = defaultdict(dict)
-        bd["assembly"] = {1: [
-            (9606, 10.85, 94.7, 10.8, 0.002),    # GRCh38
-            (9544, 53.65, 102.8, 53.6, 0.002),   # another species
-            (9606, 40.75, 107.2, 40.7, 0.002),   # T2T-CHM13
-        ]}
-        family = famdb_data_loaders._build_family(record, bd, {}, is_hmm=True)
+        # the batch query keeps only each taxon's current assembly: GRCh38.p14 for human
+        bd["assembly"] = {1: [(9606, 10.85, 94.7, 10.8, 0.002), (9544, 53.65, 102.8, 53.6, 0.002)]}
+        family = famdb_data_loaders._build_family(self.record(), bd, {}, is_hmm=True)
         self.assertEqual(
             family.taxa_thresholds.split("\n"),
-            ["9606, 40.75, 107.2, 40.7, 0.002", "9544, 53.65, 102.8, 53.6, 0.002"],
+            ["9606, 10.85, 94.7, 10.8, 0.002", "9544, 53.65, 102.8, 53.6, 0.002"],
         )
+
+    def test_current_assembly_ids_read_once_per_database(self):
+        from unittest import mock
+        session = mock.MagicMock()
+        session.get_bind.return_value.url = "mysql://test/once"
+        session.execute.return_value = [
+            (101, 9606, 1, datetime(2022, 2, 3)), (102, 9606, 1, datetime(2022, 1, 24)),
+            (7, 9606, 0, datetime(2022, 1, 24)), (40, 9544, 0, None),
+        ]
+        famdb_data_loaders._CURRENT_ASSEMBLY_IDS.pop("mysql://test/once", None)
+        self.assertEqual(famdb_data_loaders._current_assembly_ids(session), [40, 101])
+        self.assertEqual(famdb_data_loaders._current_assembly_ids(session), [40, 101])
+        self.assertEqual(session.execute.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -306,30 +306,19 @@ def is_fasta(infile):
     return fasta_el["header"] is None and fasta_el["body"] is None
 
 
-def merge_species_thresholds(rows):
-    """Merge a family's per-assembly threshold rows into one row per taxon.
+def current_assembly_per_taxon(assemblies):
+    """The assembly whose thresholds a taxon's TH line carries: its most current one.
 
-    rows: [(tax_id, GA, TC, NC, fdr), ...], one per assembly. A taxon can have more than
-    one current assembly (Dfam 5.1 has GRCh38 and T2T-CHM13 for human), but a HMM carries
-    one threshold line per taxon. For such a taxon GA, TC and NC are each the highest of its
-    rows (values that are None are passed over), and the FDR is the one of the row that
-    gives the GA. Within each row NC <= GA <= TC, so the merged row keeps that order.
-    Taxa keep the order of their first row; a taxon with one row is returned unchanged.
+    assemblies: [(assembly_id, tax_id, visible, release_date), ...]. A taxon can have
+    several assemblies with thresholds: retired ones from earlier releases, and in Dfam
+    5.1 two current ones for human (GRCh38.p14 and T2T-CHM13). An HMM carries one TH
+    line per taxon, from one assembly (the user, 2026-12-18): a current (visible)
+    assembly before a retired one, then the latest release date (none counts as oldest),
+    then the highest id. Returns {tax_id: assembly_id}.
     """
-    by_tax = {}
-    for row in rows:
-        by_tax.setdefault(row[0], []).append(row)
-    merged = []
-    for tax_id, group in by_tax.items():
-        if len(group) == 1:
-            merged.append(group[0])
-            continue
-
-        def highest(i):
-            values = [r[i] for r in group if r[i] is not None]
-            return max(values) if values else None
-
-        ga = highest(1)
-        ga_row = next((r for r in group if r[1] is not None and r[1] == ga), group[0])
-        merged.append((tax_id, ga, highest(2), highest(3), ga_row[4]))
-    return merged
+    best = {}
+    for assembly_id, tax_id, visible, release_date in assemblies:
+        key = (visible == 1, release_date is not None, release_date or 0, assembly_id)
+        if tax_id not in best or key > best[tax_id][0]:
+            best[tax_id] = (key, assembly_id)
+    return {tax_id: assembly_id for tax_id, (_, assembly_id) in best.items()}
