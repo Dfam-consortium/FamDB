@@ -6,7 +6,147 @@ import sys
 
 
 import logging
+import re
 LOGGER = logging.getLogger(__name__)
+
+
+# --- CDS features of the EMBL export ------------------------------------------------
+# The same output as the Dfam API's utils/embl.js.
+#
+# How Dfam's coding_sequence rows store a CDS: each span "a..b" of its source location
+# (1-based inclusive, written high..low on the minus strand, spans in the order they are
+# translated) is kept as exon_starts = a - 1 and exon_ends = b (comma lists);
+# cds_start/cds_end are the first exon's start and the last exon's end, and reverse is
+# true on the minus strand.  So a span is (start + 1)..end, whichever way round it is.
+
+# Feature table lines: "FT" and the location/qualifier column (21 characters), then at
+# most 59 characters, so no line is longer than 80.
+FT_INDENT = "FT                   "
+FT_WIDTH = 80 - len(FT_INDENT)
+
+# str() of a bytes value, as FamDB exports up to Dfam 5.1 stored the exon lists
+_BYTES_REPR = re.compile(r"""^b(['"])(.*)\1$""", re.S)
+
+
+def exon_list_text(value):
+    """An exon_starts/exon_ends value as text: "1105,1483"; None if there is none.
+
+    Accepts what MySQL gives for the LONGBLOB columns (bytes) and what older FamDB
+    files hold: plain text, the str() of bytes ("b'1105,1483'") or of None ("None").
+    """
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("ascii", errors="replace")
+    elif isinstance(value, (list, tuple)):
+        value = ",".join(str(v) for v in value)
+    value = str(value).strip()
+    match = _BYTES_REPR.match(value)
+    if match:
+        value = match.group(2).strip()
+    if value == "" or value == "None":
+        return None
+    return value
+
+
+def _exon_list(value):
+    """An exon list as ints; None if missing or not all numbers."""
+    text = exon_list_text(value)
+    if text is None:
+        return None
+    try:
+        return [int(v) for v in text.split(",")]
+    except ValueError:
+        return None
+
+
+def cds_location(cds):
+    """The INSDC location of a CDS (a dict as stored in Family.coding_sequences), e.g.
+    "123..456", "join(1..10,20..30)", "complement(4619..14953)" or
+    "complement(join(4619..4666,4805..4936))"; None if it has no coordinates."""
+    starts = _exon_list(cds.get("exon_starts"))
+    ends = _exon_list(cds.get("exon_ends"))
+    if not starts or not ends or len(starts) != len(ends):
+        if cds.get("cds_start") is None or cds.get("cds_end") is None:
+            return None
+        starts = [int(cds["cds_start"])]
+        ends = [int(cds["cds_end"])]
+
+    spans = [(s + 1, e) for s, e in zip(starts, ends)]
+    minus = bool(cds.get("reverse")) or all(a > b for a, b in spans)
+
+    # Each span low..high.  On the minus strand complement(join(...)) lists the spans
+    # in the opposite order to translation (ascending, for a CDS whose spans run down
+    # the consensus); on the plus strand the order is kept as it is: some CDSs run off
+    # the end of the consensus and on at its start (e.g. "join(1616..5275,370..564)"),
+    # and sorting them would change the protein.
+    spans = [(min(a, b), max(a, b)) for a, b in spans]
+    if minus:
+        spans.reverse()
+    loc = ",".join(str(lo) if lo == hi else "%d..%d" % (lo, hi) for lo, hi in spans)
+    if len(spans) > 1:
+        loc = "join(%s)" % loc
+    return "complement(%s)" % loc if minus else loc
+
+
+def _wrap_location(location):
+    """A location split after commas into lines of at most FT_WIDTH characters."""
+    lines = []
+    line = ""
+    for part in re.split(r"(?<=,)", location):
+        if line and len(line) + len(part) > FT_WIDTH:
+            lines.append(line)
+            line = ""
+        line += part
+    lines.append(line)
+    return lines
+
+
+def _quote_qualifier(value):
+    """A qualifier value in double quotes, with any double quote in it doubled (INSDC)
+    and runs of white space (line breaks included) made one space."""
+    return '"' + re.sub(r"\s+", " ", str(value)).strip().replace('"', '""') + '"'
+
+
+def _wrap_feature_text(text):
+    """Qualifier text in lines of at most FT_WIDTH characters: broken at spaces, and a
+    word longer than a line (a translation) cut into pieces."""
+    lines = []
+    line = ""
+    for word in text.split(" "):
+        if line and len(line) + 1 + len(word) <= FT_WIDTH:
+            line += " " + word
+            continue
+        if line:
+            lines.append(line)
+        while len(word) > FT_WIDTH:
+            lines.append(word[:FT_WIDTH])
+            word = word[FT_WIDTH:]
+        line = word
+    if line:
+        lines.append(line)
+    return lines
+
+
+def embl_cds_features(coding_sequences):
+    """The FT lines (each ending in a newline) of the CDS features of a family;
+    'coding_sequences' is the JSON text stored in Family.coding_sequences or its list.
+    CDSs with no coordinates are left out."""
+    if isinstance(coding_sequences, (str, bytes)):
+        coding_sequences = json.loads(coding_sequences)
+    out = ""
+    for cds in coding_sequences or []:
+        location = cds_location(cds)
+        if not location:
+            continue
+        for i, line in enumerate(_wrap_location(location)):
+            out += ("FT   CDS             " if i == 0 else FT_INDENT) + line + "\n"
+        for name in ("product", "description", "translation"):
+            if cds.get(name):
+                qualifier = "note" if name == "description" else name
+                text = "/%s=%s" % (qualifier, _quote_qualifier(cds[name]))
+                out += "".join(FT_INDENT + l + "\n" for l in _wrap_feature_text(text))
+    return out
 
 
 class TaxNode:  # pylint: disable=too-few-public-methods
@@ -390,16 +530,6 @@ class Family:  # pylint: disable=too-many-instance-attributes
             out += textwrap.indent(str(text), prefix)
             out += "\n"
 
-        # Appends to 'out':
-        # "FT                   line 1"
-        # "FT                   line 2"
-        def append_featuredata(text):
-            nonlocal out
-            prefix = "FT                   "
-            if text:
-                out += textwrap.indent(textwrap.fill(str(text), width=72), prefix)
-                out += "\n"
-
         id_line = self.accession
         if self.version is not None:
             id_line += "; SV " + str(self.version)
@@ -435,7 +565,10 @@ class Family:  # pylint: disable=too-many-instance-attributes
                 lineage = famdb.get_lineage_path(
                     clade_id, partition=False, complete=True
                 )
-                if lineage[0] == ["root"]:
+                # As the API writes them: no "root", and no NCBI disambiguators
+                # ("Craniata <chordates>" -> "Craniata").
+                lineage = [n.split(" <")[0] for n in lineage]
+                if len(lineage) > 1 and lineage[0] == "root":
                     lineage = lineage[1:]
                 if len(lineage) > 0:
                     append("OS", lineage[-1])
@@ -472,19 +605,7 @@ class Family:  # pylint: disable=too-many-instance-attributes
                 out += "XX\n"
                 append("FH", "Key             Location/Qualifiers")
                 out += "FH\n"
-                for cds in json.loads(self.coding_sequences):
-                    for element in cds:
-                        if type(cds[element]) == str:
-                            cds[element] = cds[element].replace('"', "")
-
-                    append(
-                        "FT",
-                        "CDS             %d..%d" % (cds["cds_start"], cds["cds_end"]),
-                    )
-                    append_featuredata('/product="%s"' % cds["product"])
-                    append_featuredata("/number=%s" % cds["exon_count"])
-                    append_featuredata('/note="%s"' % cds["description"])
-                    append_featuredata('/translation="%s"' % cds["translation"])
+                out += embl_cds_features(self.coding_sequences)
 
             out += "XX\n"
 

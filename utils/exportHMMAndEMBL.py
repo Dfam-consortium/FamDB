@@ -107,6 +107,7 @@ except ImportError as e:
 # Import FamDB
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from famdb_data_loaders import iterate_db_families
+from famdb_helper_classes import embl_cds_features
 
 LOGGER = logging.getLogger(__name__)
 
@@ -362,16 +363,6 @@ def to_embl(
         out += textwrap.indent(str(text), prefix)
         out += "\n"
 
-    # Appends to 'out':
-    # "FT                   line 1"
-    # "FT                   line 2"
-    def append_featuredata(text):
-        nonlocal out
-        prefix = "FT                   "
-        if text:
-            out += textwrap.indent(textwrap.fill(str(text), width=72), prefix)
-            out += "\n"
-
     id_line = family.accession
     if family.version is not None:
         id_line += "; SV " + str(family.version)
@@ -443,19 +434,7 @@ def to_embl(
             out += "XX\n"
             append("FH", "Key             Location/Qualifiers")
             out += "FH\n"
-            for cds in json.loads(family.coding_sequences):
-                for element in cds:
-                    if type(cds[element]) == str:
-                        cds[element] = cds[element].replace('"', "")
-
-                append(
-                    "FT",
-                    "CDS             %d..%d" % (cds["cds_start"], cds["cds_end"]),
-                )
-                append_featuredata('/product="%s"' % cds["product"])
-                append_featuredata("/number=%s" % cds["exon_count"])
-                append_featuredata('/note="%s"' % cds["description"])
-                append_featuredata('/translation="%s"' % cds["translation"])
+            out += embl_cds_features(family.coding_sequences)
 
         out += "XX\n"
 

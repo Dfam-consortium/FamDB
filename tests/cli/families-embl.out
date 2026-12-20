@@ -8,7 +8,7 @@ XX
 KW   /.
 XX
 OS   Other Species
-OC   root; Order; Other Genus.
+OC   Order; Other Genus.
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -30,7 +30,7 @@ XX
 KW   /.
 XX
 OS   Species
-OC   root; Order; Genus.
+OC   Order; Genus.
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -52,7 +52,7 @@ XX
 KW   SINE/.
 XX
 OS   Genus
-OC   root; Order.
+OC   Order.
 XX
 CC
 CC   RepeatMasker Annotations:

@@ -14,7 +14,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../Schemata/ORMs/python
 import dfamorm as dfam
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../FamDB"))
-from famdb_helper_classes import TaxNode, ClassificationNode, Family
+from famdb_helper_classes import TaxNode, ClassificationNode, Family, exon_list_text
 from famdb_helper_methods import sanitize_name, current_assembly_per_taxon
 import famdb_model_codec as model_codec
 import logging
@@ -198,6 +198,30 @@ def _current_assembly_ids(session):
     return _CURRENT_ASSEMBLY_IDS[url]
 
 
+def cds_record(row):
+    """A coding_sequence row as stored in Family.coding_sequences.  The exon lists
+    (LONGBLOB: bytes from MySQL) are kept as text, e.g. "1105,1483"."""
+    return {
+        "product": row.product,
+        "translation": row.translation,
+        "cds_start": row.cds_start,
+        "cds_end": row.cds_end,
+        "exon_count": row.exon_count,
+        "exon_starts": exon_list_text(row.exon_starts),
+        "exon_ends": exon_list_text(row.exon_ends),
+        "external_reference": row.external_reference,
+        "reverse": (row.reverse == 1),
+        "stop_codons": row.stop_codons,
+        "frameshifts": row.frameshifts,
+        "gaps": row.gaps,
+        "percent_identity": row.percent_identity,
+        "left_unaligned": row.left_unaligned,
+        "right_unaligned": row.right_unaligned,
+        "description": row.description,
+        "protein_type": row.protein_type,
+    }
+
+
 def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
                       families_with_features=None):
     """Fire one bulk query per relationship type for a list of family records.
@@ -339,27 +363,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
     for row in session.execute(
         select(dfam.CodingSequence).where(dfam.CodingSequence.family_id.in_(ids))
     ).scalars():
-        cds_map[row.family_id].append(
-            {
-                "product": row.product,
-                "translation": row.translation,
-                "cds_start": row.cds_start,
-                "cds_end": row.cds_end,
-                "exon_count": row.exon_count,
-                "exon_starts": str(row.exon_starts),
-                "exon_ends": str(row.exon_ends),
-                "external_reference": row.external_reference,
-                "reverse": (row.reverse == 1),
-                "stop_codons": row.stop_codons,
-                "frameshifts": row.frameshifts,
-                "gaps": row.gaps,
-                "percent_identity": row.percent_identity,
-                "left_unaligned": row.left_unaligned,
-                "right_unaligned": row.right_unaligned,
-                "description": row.description,
-                "protein_type": row.protein_type,
-            }
-        )
+        cds_map[row.family_id].append(cds_record(row))
     _acc("q_cds", _ts)
 
     # aliases: {family_id: [str, ...]}

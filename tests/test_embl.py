@@ -57,7 +57,7 @@ XX
 KW   Type/SubType.
 XX
 OS   Genus
-OC   root; Order.
+OC   Order.
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -96,7 +96,7 @@ XX
 KW   Test/Multiline.
 XX
 OS   Other Genus
-OC   root; Order.
+OC   Order.
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -137,7 +137,7 @@ XX
 KW   Test/Metadata.
 XX
 OS   Other Genus
-OC   root; Order.
+OC   Order.
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -204,9 +204,9 @@ XX
 KW   Long terminal repeat of retrovirus-like element; Test5.
 XX
 OS   Other Genus
-OC   root; Order.
+OC   Order.
 OS   Other Order
-OC   root.
+OC   .
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -300,7 +300,7 @@ XX
 KW   Test/HasCitations.
 XX
 OS   Order
-OC   root.
+OC   .
 XX
 RN   [1] (bases 1 to 16)
 RA   John Doe
@@ -336,7 +336,7 @@ XX
         fam.coding_sequences = json.dumps(
             [
                 {
-                    "cds_start": 1,
+                    "cds_start": 0,
                     "cds_end": 6,
                     "product": "FAKE",
                     "exon_count": 1,
@@ -344,7 +344,7 @@ XX
                     "translation": "TL",
                 },
                 {
-                    "cds_start": 5,
+                    "cds_start": 4,
                     "cds_end": 16,
                     "product": "FAKE2",
                     "exon_count": 1,
@@ -366,7 +366,7 @@ XX
 KW   Test/CodingSequence.
 XX
 OS   Order
-OC   root.
+OC   .
 XX
 CC
 CC   RepeatMasker Annotations:
@@ -380,12 +380,10 @@ FH   Key             Location/Qualifiers
 FH
 FT   CDS             1..6
 FT                   /product="FAKE"
-FT                   /number=1
 FT                   /note="Example coding sequence"
 FT                   /translation="TL"
 FT   CDS             5..16
 FT                   /product="FAKE2"
-FT                   /number=1
 FT                   /note="Another example coding sequence"
 FT                   /translation="CRDS"
 XX

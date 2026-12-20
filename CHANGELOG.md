@@ -40,6 +40,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   that it can, after a warning naming the partition files that are not installed (and
   not excluded with `-e`); it exits 0.
 - A command that fails now exits with status 1 (it printed the traceback and exited 0).
+### Fixed
+- EMBL CDS features (`-f embl`, `embl_meta`; `utils/exportHMMAndEMBL.py`), now the same
+  as the Dfam API's: INSDC locations, 1-based, with `join(...)` for several spans and
+  `complement(...)` on the minus strand (they were the stored 0-based start..end, e.g.
+  "14952..4619"); no `/number`; `/note` only when there is a description (it was
+  `/note="None"`); double quotes in values doubled (they were removed); FT lines at most
+  80 columns (they reached 93). A CDS with no coordinates is left out.
+- The export stored a CDS's exon lists as the text of a Python bytes value
+  (`"b'1105,1483'"`); it stores `"1105,1483"`. Files with the old form still give
+  correct EMBL.
 
 ## 3.0.0 - 2026-05-22
 ### Breaking Changes
