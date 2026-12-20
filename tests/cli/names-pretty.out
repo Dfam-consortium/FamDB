@@ -1,4 +1,4 @@
-Partition key — index of the component partition containing this taxon's families:
+Partition key - index of the component partition containing this taxon's families:
   cc = Curated Consensus    ch = Curated HMMs
   uc = Uncurated Consensus  uh = Uncurated HMMs
 
