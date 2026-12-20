@@ -67,13 +67,19 @@
 
         curated     : only DF* families
         uncurated   : only DR* families
-        consensus   : weight = SUM(family.length)  [sequence bytes]
-        hmm         : weight = SUM(length + length*177 + 1160 + len(description))
-                       [estimated HMM blob bytes]
+        consensus   : weight = SUM(family.length + overhead)  [sequence bytes]
+        hmm         : weight = SUM(stored model bytes + overhead)
+                       [hmm_model_data.hmm as the export copies it]
+        overhead    : FAMILY_OVERHEAD, per family, for its metadata
 
-    A single bottom-up O(N) pass accumulates subtree weight from leaves to root.
-    When a node's accumulated weight first reaches --chunk_size, a partition
-    boundary is cut there and its weight is not propagated further up the tree.
+    The weights are close to the real file sizes (see run_chunk_assignment for
+    how --chunk-size and --max-chunk-size bound them).
+
+    A single bottom-up pass accumulates subtree weight from leaves to root.
+    When a node's accumulated weight first reaches --chunk-size, a partition
+    boundary is cut there and its weight is not propagated further up the tree,
+    so partitions are whole clades.  With --max-chunk-size, a clade that would
+    exceed it has its largest subclades cut off first.
     A final top-down pass labels every node with its assigned partition number.
 
     Args:
@@ -82,7 +88,9 @@
         --dfam-config, -c : Dfam Config file
         --version, -v     : Get Dfam Version
         --output-dir, -o  : Directory to write all output files (default: "partitions")
-        --chunk-size, -S  : Target partition size in bytes (default 70,000,000,000 = 70 GB)
+        --chunk-size, -S  : Cut a partition at the first clade this size (bytes; default
+                            5,000,000,000 = 5 GB)
+        --max-chunk-size  : Optional ceiling (bytes): larger clades are split
         --root-def, -d    : File listing tax_ids (one per line) to pre-assign to partition 0
         --save-csv        : Write per-node CSV tables (T_orig.csv, T_*_partitioned.csv)
         --save-tree       : Write newick tree and PNG visualization (requires --save-csv for PNG colouring)
@@ -147,6 +155,18 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from famdb_globals import META_DB_DATE, META_DB_VERSION, META_META, META_UUID
 
 LOGGER = logging.getLogger(__name__)
+
+# Bytes a family adds to a component file besides its consensus or model: its
+# metadata (names, classification, citations, TH lines, ...) and HDF5 overhead.
+# Fitted 2026-12-19 on Dfam 5.1 files (file bytes - model or consensus bytes,
+# per family-clade row): HMM from the hmmpack-codec trial export (8 files,
+# predicted within 4%), consensus from the test export.
+FAMILY_OVERHEAD = {
+    ("curated",   "hmm"):       4184,
+    ("curated",   "consensus"): 3498,
+    ("uncurated", "hmm"):       2499,
+    ("uncurated", "consensus"): 1973,
+}
 
 # All (curation_status, model_type) combinations to partition
 COMBINATIONS = [
@@ -242,23 +262,26 @@ def query_filesizes(session, model_type, curation_status, node_file):
     combination.  Results are cached to node_file.
 
     curation_status : "curated" (DF* only), "uncurated" (DR* only)
-    model_type      : "consensus" (sequence length) or "hmm" (blob size estimate)
+    model_type      : "consensus" (sequence length) or "hmm" (stored model size)
+    Each is plus FAMILY_OVERHEAD per family-clade row.
     """
     if os.path.exists(node_file):
         LOGGER.debug(f"Found stashed node sizes ({curation_status}/{model_type})")
         with open(node_file, "rb") as phandle:
             return pickle.load(phandle)  # (filesizes, famcounts) tuple
 
+    # A family's weight is what it adds to its component file: its consensus
+    # length or its stored model's size (the database blob, which the export
+    # copies as-is when the file's codec matches it: hmmpack from Dfam 5.1),
+    # plus FAMILY_OVERHEAD bytes for everything else stored with it.  LENGTH()
+    # is bytes for a blob in MySQL (and SQLite).
+    overhead = int(FAMILY_OVERHEAD[(curation_status, model_type)])
     if model_type == "consensus":
-        size_expr = "SUM(COALESCE(family.length, 0))"
+        size_expr = f"SUM(COALESCE(family.length, 0) + {overhead})"
+        model_join = ""
     else:
-        # COALESCE(family.length, 0) is required: uncurated families often have
-        # NULL length, and NULL arithmetic propagates to NULL, causing SUM() to
-        # silently ignore those families and massively underestimate partition 0.
-        size_expr = (
-            "SUM((COALESCE(family.length, 0) * 178 + 1160"
-            " + OCTET_LENGTH(COALESCE(family.description, ''))))"
-        )
+        size_expr = f"SUM(COALESCE(LENGTH(hmm_model_data.hmm), 0) + {overhead})"
+        model_join = " LEFT JOIN hmm_model_data ON hmm_model_data.family_id = family.id"
 
     if curation_status == "curated":
         curation_filter = "AND family.accession LIKE 'DF%'"
@@ -270,6 +293,7 @@ def query_filesizes(session, model_type, curation_status, node_file):
         f" {size_expr} AS byte_est,"
         f" COUNT(DISTINCT family.id) AS fam_count"
         f" FROM family_clade JOIN family ON family_clade.family_id = family.id"
+        f"{model_join}"
         f" WHERE family.disabled != 1 {curation_filter}"
         f" GROUP BY family_clade.dfam_taxdb_tax_id"
     )
@@ -282,26 +306,26 @@ def query_filesizes(session, model_type, curation_status, node_file):
             filesizes[int(row[0])] = int(row[1]) if row[1] else 0
             famcounts[int(row[0])] = int(row[2]) if row[2] else 0
 
-        # Check once per curation_status (hmm is queried first in COMBINATIONS).
-        # Families with NULL or zero length are silently zero-weighted; warn so
-        # the operator knows the size estimates may not reflect export reality.
+        # Families with no model (hmm) or no length (consensus) weigh only
+        # FAMILY_OVERHEAD; warn so the operator knows the sizes may be off.
         if model_type == "hmm":
-            null_query = (
-                f"SELECT COUNT(*) FROM family_clade"
-                f" JOIN family ON family_clade.family_id = family.id"
-                f" WHERE family.disabled != 1 {curation_filter}"
-                f" AND (family.length IS NULL OR family.length = 0)"
+            missing = "hmm_model_data.hmm IS NULL"
+            what = "no HMM in hmm_model_data"
+        else:
+            missing = "(family.length IS NULL OR family.length = 0)"
+            what = "NULL or zero length"
+        missing_query = (
+            f"SELECT COUNT(*) FROM family_clade"
+            f" JOIN family ON family_clade.family_id = family.id"
+            f"{model_join}"
+            f" WHERE family.disabled != 1 {curation_filter} AND {missing}"
+        )
+        (missing_count,) = conn.execute(text(missing_query)).one()
+        if missing_count:
+            LOGGER.warning(
+                f"{missing_count:,} {curation_status} family-clade rows have {what}: each "
+                f"counted as {overhead} bytes.  Partition sizes may be low where they are."
             )
-            (null_count,) = conn.execute(text(null_query)).one()
-            LOGGER.debug(
-                f"  null/zero-length check ({curation_status}): {null_count:,} families"
-            )
-            if null_count:
-                LOGGER.warning(
-                    f"{null_count:,} {curation_status} families have NULL or zero length "
-                    f"-- their size contribution is estimated as HMM overhead only ({1160} bytes each). "
-                    f"Partition size estimates may be inaccurate for nodes that hold these families."
-                )
 
     with open(node_file, "wb") as phandle:
         pickle.dump((filesizes, famcounts), phandle, protocol=4)
@@ -357,16 +381,27 @@ def apply_weights(T_topo, filesizes, famcounts):
 
 def run_chunk_assignment(T, S, args):
     """
-    Bottom-up O(N) chunk assignment.
+    Bottom-up chunk assignment that keeps clades whole.
 
-    A single post-order pass accumulates subtree weight upward; a cut is made
-    whenever a node's accumulated weight meets the size threshold S (and the
-    node is not the tree root or pre-assigned to chunk 0 via --root_def).
-    A final top-down DFS then labels every node with its chunk id.
+    One post-order pass.  Each node n carries an "open" weight: its own
+    families plus every descendant not yet cut off into a chunk.  A chunk is
+    cut at n when n's open weight reaches S (the lowest clade to reach the
+    target), so a chunk is one clade, minus any subclades big enough to have
+    been cut first, and is named by that clade.  Chunks are therefore at least
+    S, and can be larger.
 
-    Returns F: {chunk_id: {T_root, bytes, nodes, F_roots}}.
+    With --max-chunk-size M (args.max_chunk_size), a node whose open weight
+    would exceed M first has its largest subclades cut off, each as a chunk of
+    its own, until it fits in M; a taxon whose own families exceed M is a
+    chunk by itself (logged).  What is still open at the root, plus the
+    --root_def subtrees, is chunk 0.  A final top-down pass labels every node.
+
+    Returns F: {chunk_id: {T_root, bytes, nodes, F_roots}}; F_roots is
+    [T_root], the topmost node of the chunk.
     T is modified in-place (T[n]["chunk"] is set for every n).
     """
+    M = getattr(args, "max_chunk_size", None)
+    M = int(M) if M else None
 
     # --- Handle --root_def pre-assignments (chunk 0) ---
     pre_assigned = set()
@@ -386,32 +421,45 @@ def run_chunk_assignment(T, S, args):
             root_offset += T[rid]["tot_weight"]
 
         LOGGER.info(
-            f"Chunk 0 pre-assigned weight: {root_offset / 1_073_741_824:,.2f} Gb"
+            f"Chunk 0 pre-assigned weight: {root_offset / 1_073_741_824:,.2f} GB"
         )
 
-    # --- Single post-order pass: accumulate weight, cut when threshold met ---
-    # accumulated[n] = total uncut weight rooted at n (own filesize + uncut children)
-    accumulated = {n: (0 if n in pre_assigned else T[n]["filesize"]) for n in T}
-    chunk_cut = {}   # {node: chunk_id} -- nodes where a partition boundary is cut
+    open_w = {}      # {node: open weight hanging at node after processing}
+    chunk_cut = {}   # {node: chunk_id} -- the topmost node of each chunk
     chunk_ctr = 1
 
-    for n in _post_order(T, 1):
-        if n not in pre_assigned and n != 1 and accumulated[n] >= S:
-            # Cut a new chunk rooted here
-            chunk_cut[n] = chunk_ctr
-            LOGGER.debug(
-                f"  cut chunk {chunk_ctr}: node {n}, "
-                f"size {accumulated[n] / 1_073_741_824:,.2f} GB"
-            )
-            chunk_ctr += 1
-            accumulated[n] = 0          # consumed by this cut; do not propagate up
+    def cut(n):
+        nonlocal chunk_ctr
+        chunk_cut[n] = chunk_ctr
+        LOGGER.debug(f"  cut chunk {chunk_ctr}: node {n}, "
+                     f"size {open_w[n] / 1_073_741_824:,.2f} GB")
+        chunk_ctr += 1
+        open_w[n] = 0          # consumed by this cut; do not propagate up
 
-        parent = T[n]["parent"]
-        if parent is not None:
-            accumulated[parent] += accumulated[n]
+    for n in _post_order(T, 1):
+        if n in pre_assigned:
+            open_w[n] = 0
+            continue
+        own = T[n]["filesize"]
+        kids = [c for c in T[n]["children"] if open_w[c] > 0]
+        open_w[n] = own + sum(open_w[c] for c in kids)
+        if M is not None and open_w[n] > M:
+            # Cut off the largest subclades, each whole, until n fits.
+            for c in sorted(kids, key=lambda c: (-open_w[c], c)):
+                if open_w[n] <= M:
+                    break
+                open_w[n] -= open_w[c]
+                cut(c)
+            if own > M and n != 1:
+                LOGGER.warning(
+                    f"  taxon {n} alone holds {own / 1_073_741_824:,.2f} GB "
+                    f"(over the {M / 1_073_741_824:,.2f} GB maximum)"
+                )
+        if n != 1 and open_w[n] >= S:
+            cut(n)
 
     LOGGER.debug(
-        f"  chunk 0 remainder: {(accumulated[1] + root_offset) / 1_073_741_824:,.2f} GB"
+        f"  chunk 0 remainder: {(open_w[1] + root_offset) / 1_073_741_824:,.2f} GB"
     )
 
     # --- Top-down DFS: assign chunk labels to every node ---
@@ -429,28 +477,16 @@ def run_chunk_assignment(T, S, args):
             stack.append((child, my_chunk))
 
     # --- Build F dict ---
-    F = {
-        cid: {"T_root": 1 if cid == 0 else None, "bytes": 0, "nodes": [], "F_roots": []}
-        for cid in range(chunk_ctr)
-    }
+    F = {cid: {"T_root": 1, "bytes": 0, "nodes": [], "F_roots": []}
+         for cid in range(chunk_ctr)}
+    F[0]["F_roots"].append(1)
     for n, cid in chunk_cut.items():
         F[cid]["T_root"] = n
-
+        F[cid]["F_roots"].append(n)
     for n in T:
         cid = T[n]["chunk"]
         F[cid]["nodes"].append(n)
         F[cid]["bytes"] += T[n]["filesize"]
-
-    # --- Build F_roots ---
-    # Chunk 0 always includes the tree root (node 1)
-    F[0]["F_roots"].append(1)
-
-    # Non-zero chunks: the F_root is always the cut node -- the topmost node of
-    # that chunk's contiguous subtree.  (In bottom-up partitioning, a cut
-    # node's parent may itself be inside another cut chunk, so we can't rely
-    # on "parent is in chunk 0" as the old top-down algorithm did.)
-    for n, cid in chunk_cut.items():
-        F[cid]["F_roots"].append(n)
 
     return F
 
@@ -599,7 +635,8 @@ def main(*args):
     parser.add_argument("-v", "--version", dest="get_version", action="store_true")
     parser.add_argument("-o", "--output-dir", default="partitions",
                         help="Directory to write all output files (default: partitions)")
-    parser.add_argument("-S", "--chunk-size", default=70000000000)
+    parser.add_argument("-S", "--chunk-size", default=5000000000)
+    parser.add_argument("--max-chunk-size", default=None)
     parser.add_argument("-d", "--root-def")
     parser.add_argument("--save-csv", action="store_true",
                         help="Write per-node CSV tables to output dir")
