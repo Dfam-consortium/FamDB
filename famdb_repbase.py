@@ -18,6 +18,8 @@ import datetime
 import json
 import textwrap
 
+from famdb_helper_classes import repbase_cds_features
+
 # (file, division code, NCBI tax id, name).  A clade's own division is that of its
 # nearest listed ancestor (itself included).
 DIVISIONS = [
@@ -214,6 +216,11 @@ def to_repbase(family, famdb, division_code):
     lines.append("XX")
     if family.description:
         add_paragraphs("CC", family.description)
+        lines.append("XX")
+    features = repbase_cds_features(family.coding_sequences) \
+        if getattr(family, "coding_sequences", None) else ""
+    if features:
+        lines.extend(features.splitlines())
         lines.append("XX")
 
     counts = {"a": 0, "c": 0, "g": 0, "t": 0}

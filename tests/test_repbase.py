@@ -126,6 +126,66 @@ class TestRecord(unittest.TestCase):
             self.assertLessEqual(len(line), 80, line)
 
 
+class TestCodingSequences(unittest.TestCase):
+    """CDS features in Repbase's own layout (as in RepBase31.11.embl): FH header, keys at
+    column 6, locations and qualifiers at column 20, lines of at most 70 characters,
+    minus-strand spans written descending, never complement()."""
+
+    PLUS = {"product": "L1-26_XT_2p", "description": "APE and RT domains.",
+            "translation": "MSTVKIISWNVRGLNDKIKRALVFNYLKSYNPHILLLQETHLTGXKVLALRRPWVTYTHHT",
+            "exon_starts": "1795", "exon_ends": "5533", "reverse": 0}
+    MINUS = {"product": "ARNOLD2_2p", "translation": "RAEPF",
+             "exon_starts": "14951,13814,13680,13173,12696,12579,12374,12176",
+             "exon_ends": "14610,13763,13268,12806,12662,12458,12268,12121", "reverse": 1}
+
+    def record(self, cds):
+        return rb.to_repbase(family(coding_sequences=json.dumps(cds) if cds is not None else None),
+                             StubFamDB(), "PRI").splitlines()
+
+    def test_plus_strand_cds_as_in_repbase(self):
+        lines = self.record([{**self.PLUS, "exon_starts": "1795", "exon_ends": "5533"}])
+        i = lines.index("FH   Key           Location/Qualifiers")
+        self.assertEqual(lines[i - 1], "XX")
+        self.assertEqual(lines[i + 1:i + 6], [
+            "FT   CDS           1796..5533",
+            'FT                 /product="L1-26_XT_2p"',
+            'FT                 /note="APE and RT domains."',
+            'FT                 /translation="MSTVKIISWNVRGLNDKIKRALVFNYLKSYNPHILLL',
+            'FT                 QETHLTGXKVLALRRPWVTYTHHT"'])
+        self.assertEqual(lines[i + 6], "XX")
+        self.assertTrue(lines[i + 7].startswith("SQ   "))
+
+    def test_minus_strand_join_descending_and_wrapped(self):
+        lines = self.record([self.MINUS])
+        i = lines.index("FH   Key           Location/Qualifiers")
+        self.assertEqual(lines[i + 1:i + 5], [
+            "FT   CDS           join(14952..14610,13815..13763,13681..13268,",
+            # 71 columns with the comma, as in Repbase
+            "FT                 13174..12806,12697..12662,12580..12458,12375..12268,",
+            "FT                 12177..12121)",
+            'FT                 /product="ARNOLD2_2p"'])
+        self.assertNotIn("complement", "\n".join(lines))
+
+    def test_old_famdb_exon_lists_are_read(self):
+        # FamDB files up to 5.1 hold str(bytes): "b'1795'"
+        lines = self.record([{**self.PLUS, "exon_starts": "b'1795'", "exon_ends": "b'5533'"}])
+        self.assertIn("FT   CDS           1796..5533", lines)
+
+    def test_no_coding_sequences_no_feature_table(self):
+        for cds in (None, [], [{"product": "x", "exon_starts": None, "exon_ends": None}]):
+            lines = self.record(cds)
+            self.assertFalse(any(l.startswith(("FH", "FT")) for l in lines), cds)
+
+    def test_feature_lines_fit_in_70_columns(self):
+        # 71 for a location line ending in a comma
+        long = {**self.PLUS, "exon_starts": "1795", "exon_ends": "5533",
+                "description": "retropepsin, reverse transcriptase, ribonuclease H, and integrase. " * 3,
+                "translation": "M" * 500}
+        for line in self.record([long]):
+            if line.startswith(("FH", "FT")):
+                self.assertLessEqual(len(line), 71 if line.endswith(",") else 70, line)
+
+
 class TestDivisions(unittest.TestCase):
     def setUp(self):
         self.div = rb.RepbaseDivisions(StubFamDB())

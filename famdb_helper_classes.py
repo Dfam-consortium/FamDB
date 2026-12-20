@@ -89,12 +89,12 @@ def cds_location(cds):
     return "complement(%s)" % loc if minus else loc
 
 
-def _wrap_location(location):
-    """A location split after commas into lines of at most FT_WIDTH characters."""
+def _wrap_location(location, width=FT_WIDTH):
+    """A location split after commas into lines of at most 'width' characters."""
     lines = []
     line = ""
     for part in re.split(r"(?<=,)", location):
-        if line and len(line) + len(part) > FT_WIDTH:
+        if line and len(line) + len(part) > width:
             lines.append(line)
             line = ""
         line += part
@@ -108,24 +108,70 @@ def _quote_qualifier(value):
     return '"' + re.sub(r"\s+", " ", str(value)).strip().replace('"', '""') + '"'
 
 
-def _wrap_feature_text(text):
-    """Qualifier text in lines of at most FT_WIDTH characters: broken at spaces, and a
+def _wrap_feature_text(text, width=FT_WIDTH):
+    """Qualifier text in lines of at most 'width' characters: broken at spaces, and a
     word longer than a line (a translation) cut into pieces."""
     lines = []
     line = ""
     for word in text.split(" "):
-        if line and len(line) + 1 + len(word) <= FT_WIDTH:
+        if line and len(line) + 1 + len(word) <= width:
             line += " " + word
             continue
         if line:
             lines.append(line)
-        while len(word) > FT_WIDTH:
-            lines.append(word[:FT_WIDTH])
-            word = word[FT_WIDTH:]
+        while len(word) > width:
+            lines.append(word[:width])
+            word = word[width:]
         line = word
     if line:
         lines.append(line)
     return lines
+
+
+def repbase_cds_location(cds):
+    """The location of a CDS as Repbase writes it: spans in translation order, each
+    written in the direction of translation, so a minus-strand CDS is descending
+    ("join(14952..14610,13815..13763)") and there is never a complement().  None if
+    the CDS has no coordinates."""
+    starts = _exon_list(cds.get("exon_starts"))
+    ends = _exon_list(cds.get("exon_ends"))
+    if not starts or not ends or len(starts) != len(ends):
+        if cds.get("cds_start") is None or cds.get("cds_end") is None:
+            return None
+        starts = [int(cds["cds_start"])]
+        ends = [int(cds["cds_end"])]
+    spans = [(s + 1, e) for s, e in zip(starts, ends)]
+    minus = bool(cds.get("reverse")) or all(a > b for a, b in spans)
+    spans = [(max(a, b), min(a, b)) if minus else (min(a, b), max(a, b)) for a, b in spans]
+    loc = ",".join("%d..%d" % span for span in spans)
+    return "join(%s)" % loc if len(spans) > 1 else loc
+
+
+# Repbase's feature table: qualifiers at column 20, lines of at most 70 characters
+REPBASE_FT_INDENT = "FT" + " " * 17
+REPBASE_FT_WIDTH = 70 - len(REPBASE_FT_INDENT)
+
+
+def repbase_cds_features(coding_sequences):
+    """The feature table of a family in Repbase's layout (FH header line, then FT
+    lines, each ending in a newline), or "" when no CDS has coordinates."""
+    if isinstance(coding_sequences, (str, bytes)):
+        coding_sequences = json.loads(coding_sequences)
+    out = ""
+    for cds in coding_sequences or []:
+        location = repbase_cds_location(cds)
+        if not location:
+            continue
+        # Repbase lets a location line run one column longer for its closing comma
+        for i, line in enumerate(_wrap_location(location, REPBASE_FT_WIDTH + 1)):
+            out += ("FT   CDS           " if i == 0 else REPBASE_FT_INDENT) + line + "\n"
+        for name in ("product", "description", "translation"):
+            if cds.get(name):
+                qualifier = "note" if name == "description" else name
+                text = "/%s=%s" % (qualifier, _quote_qualifier(cds[name]))
+                out += "".join(REPBASE_FT_INDENT + l + "\n"
+                               for l in _wrap_feature_text(text, REPBASE_FT_WIDTH))
+    return "FH   Key           Location/Qualifiers\n" + out if out else ""
 
 
 def embl_cds_features(coding_sequences):
