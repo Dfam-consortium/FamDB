@@ -32,8 +32,8 @@
 
     Output format:
         {
-          "curated":   [{"group": "...", "taxon": <id>, "count": <n>}, ...],
-          "uncurated": [{"group": "...", "taxon": <id>, "count": <n>}, ...],
+          "curated":   [{"group": "...", "taxon": <id or [ids]>, "count": <n>}, ...],
+          "uncurated": [{"group": "...", "taxon": <id or [ids]>, "count": <n>}, ...],
           "meta": {"db_version": "...", "db_date": "...", "count_by": "families"|"species"}
         }
 
@@ -619,7 +619,11 @@ def compute_stats(conn, T, accession_prefix, label, groups, count_by="families")
     results = []
 
     for group_name, taxon_id in groups:
-        taxa = subtree_taxa_db(conn, taxon_id)
+        # A group is one taxon or a list of taxa (e.g. Reptiles = Lepidosauria +
+        # Testudines + Crocodylia, without the birds in Sauria).
+        taxa = set()
+        for tid in (taxon_id if isinstance(taxon_id, (list, tuple)) else [taxon_id]):
+            taxa |= subtree_taxa_db(conn, tid)
         all_named_taxa |= taxa
         if count_by == "species":
             count = count_species_in_group(conn, accession_prefix, taxa)
