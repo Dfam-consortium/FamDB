@@ -753,7 +753,43 @@ def command_family(args):
             args.incomplete = _report_missing_models(args.db_dir, [family], args.accession)
         print_families(args, [family], False)
     else:
-        args.incomplete = _diagnose_missing_accessions(args.db_dir, [args.accession], args.accession)
+        args.incomplete = _report_unknown_family(args.db_dir, args.accession)
+
+
+def _report_unknown_family(db_dir, term, log=LOGGER.error):
+    """
+    'family TERM' found no family with that accession or name in the files that are
+    installed.  Nothing was looked up in an index, so this is not a data-integrity
+    problem (it said so for any unknown name, even a made-up one): say the family is
+    not there, or, when files of the component it would be in are not installed,
+    that it may be in one of them (naming them), or that the component is missing.
+    Returns True: the request was not answered (exit status 3, as before).
+    """
+    # DR<9 digits> is an uncurated accession; anything else is a curated accession or a
+    # name, and only curated families have names
+    if filter_curated(term, True):
+        components = (COMPONENT_CC, COMPONENT_CH)
+    else:
+        components = (COMPONENT_UC, COMPONENT_UH)
+    if not any(db_dir.components[c] for c in components):
+        # the whole component is not installed: the existing, specific message
+        return _diagnose_missing_accessions(db_dir, [term], term, log)
+    missing = set()
+    for key in db_dir.file_map:
+        component, _, number = key.partition(".")
+        if component in components and number.isdigit() \
+                and int(number) not in db_dir.components[component]:
+            missing.add((component, int(number)))
+    if missing:
+        log(
+            "No family with accession or name '%s' in the installed files.  %d partition "
+            "file(s) that could hold it are not installed: %s.  Use FamDB/utils/download_famdb.py "
+            "to install them.",
+            term, len(missing), ", ".join(_partition_names(db_dir, missing)),
+        )
+    else:
+        log("No family with accession or name '%s'.", term)
+    return True
 
 
 def command_families(args):

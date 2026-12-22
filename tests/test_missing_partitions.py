@@ -116,6 +116,39 @@ class TestMissingPartitions(unittest.TestCase):
         self.assertNotIn("not installed", result.stderr)
         self.assertEqual(result.returncode, 0)
 
+    # 'family' with a name or accession that is not there (REVIEW-FOLLOWUPS item 20): any unknown name,
+    # even a made-up one, was reported as "found in index but missing from all loaded component files
+    # (possible data integrity issue)", though nothing had looked it up in any index.
+    def test_an_unknown_family_is_reported_as_not_found(self):
+        for term in ("NoSuchFamily", "DF999999999", "DR999999999"):
+            result = self.run_famdb(self.dir, "family", "--format", "summary", term)
+            self.assertIn(f"No family with accession or name '{term}'", result.stderr)
+            self.assertNotIn("data integrity", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.returncode, 3)
+
+    def test_an_unknown_family_names_the_partitions_that_are_not_installed(self):
+        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        result = self.run_famdb(partial_dir, "family", "--format", "summary", "NoSuchFamily")
+        self.assertIn("No family with accession or name 'NoSuchFamily' in the installed files", result.stderr)
+        self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
+        self.assertNotIn("data integrity", result.stderr)
+        self.assertEqual(result.returncode, 3)
+
+    def test_an_unknown_family_of_a_missing_component_says_so(self):
+        result = subprocess.run([sys.executable, FAMDB, "-e", "uc", "-i", self.dir, "family", "--format",
+                                 "summary", "DR999999999"], capture_output=True, text=True, check=False)
+        self.assertIn("uncurated component is not present", result.stderr)
+        self.assertNotIn("data integrity", result.stderr)
+        self.assertEqual(result.returncode, 3)
+
+    def test_a_known_family_is_still_found(self):
+        for term in ("TEST0001", "DR000000001"):
+            result = self.run_famdb(self.dir, "family", "--format", "summary", term)
+            self.assertIn(term, result.stdout)
+            self.assertEqual(result.stderr.strip(), "")
+            self.assertEqual(result.returncode, 0)
+
     def test_consensus_output_is_not_affected(self):
         partial_dir = self.without("unittest.curated.hmm.2.h5")
         result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4", "--curated")
