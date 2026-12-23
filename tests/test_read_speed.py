@@ -17,7 +17,7 @@ import famdb_model_codec as mc
 from famdb_classes import FamDB, FamDBLeaf
 from famdb_globals import COMPONENT_CH
 from famdb_helper_methods import finish_model, ordered_prefetch, pending_model
-from .doubles import init_db_file, make_family, FILE_INFO, DB_INFO
+from .doubles import init_db_file, make_family
 
 try:
     import pyhmmpack
@@ -79,7 +79,7 @@ class TestDeferredDecode(unittest.TestCase):
     def leaf(self, codec):
         path = os.path.join(self.tmp, f"{codec}.curated.hmm.1.h5")
         with FamDBLeaf(path, "w", component_type=COMPONENT_CH, model_codec=codec) as db:
-            db.set_metadata("ch.1", FILE_INFO, *DB_INFO)
+            db.set_partition("ch.1", 1)
             db.add_family(make_family("TEST0001", [1], "ACGT", MODEL))
             db.finalize()
         return path

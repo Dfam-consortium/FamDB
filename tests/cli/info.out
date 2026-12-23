@@ -1,6 +1,6 @@
 
 FamDB Directory               : /tmp/famdb_test/cli
-FamDB Creation Format Version : 3.0.0
+FamDB Creation Format Version : 4.0.0
 FamDB Creation Date           : <creation date>
 
 Database : Test Dfam
@@ -18,14 +18,14 @@ Installed Components
 --------------------
 
  Curated Consensus:
-     partition 0 [unittest.curated.consensus.0.h5]:  Root Node  3 families
+     partition 0 [curated.consensus.0-a5c8f544.h5]:  Root Node  3 families
 
  Curated HMMs:
-     partition 1 [unittest.curated.hmm.1.h5]:  Root Node   3 families
-     partition 2 [unittest.curated.hmm.2.h5]:  Genus Node  0 families
+     partition 1 [curated.hmm.1-a705cc85.h5]:  Root Node   3 families
+     partition 2 [curated.hmm.2-f0d2ef4f.h5]:  Genus Node  0 families
 
  Uncurated Consensus:
-     partition 1 [unittest.uncurated.consensus.1.h5]:  Other Genus  2 families
+     partition 1 [uncurated.consensus.1-fbf9305f.h5]:  Other Genus  2 families
 
  Uncurated HMMs:
      [ Not Installed ]

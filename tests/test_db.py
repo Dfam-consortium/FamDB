@@ -2,7 +2,7 @@ import os
 import unittest
 from famdb_classes import FamDBLeaf, FamDBRoot, FamDB
 from famdb_helper_classes import Family
-from .doubles import init_db_file, FILE_INFO
+from .doubles import init_db_file, ROOT_TAXA
 from unittest.mock import patch
 import io
 from famdb_globals import FAMDB_VERSION, TEST_DIR, DESCRIPTION, COMPONENT_CC, COMPONENT_CH, COMPONENT_UC, COMPONENT_UH
@@ -23,14 +23,7 @@ class TestDatabase(unittest.TestCase):
         file_dir = f"{TEST_DIR}/db"
         os.makedirs(file_dir, exist_ok=True)
         db_dir = f"{file_dir}/unittest"
-        init_db_file(db_dir)
-        filenames = [
-            f"{db_dir}.0.h5",
-            f"{db_dir}.curated.consensus.0.h5",
-            f"{db_dir}.curated.hmm.1.h5",
-            f"{db_dir}.curated.hmm.2.h5",
-            f"{db_dir}.uncurated.consensus.1.h5",
-        ]
+        filenames = list(init_db_file(db_dir).values())
         TestDatabase.filenames = filenames
         TestDatabase.file_dir = file_dir
         TestDatabase.famdb = FamDB(file_dir, "r+")
@@ -47,28 +40,28 @@ class TestDatabase(unittest.TestCase):
         os.rmdir(TestDatabase.file_dir)
 
     def test_get_metadata(self):
-        # CC.0 leaf: partition "cc.0" → T_root_name "Root Node", F_roots_names []
-        test_info = {
-            "famdb_version": FAMDB_VERSION,
-            "created": "<creation date>",
-            "partition_name": "Root Node",
-            "partition_detail": "",
-            "name": "Test Dfam",
-            "db_version": "V1",
-            "date": "2020-07-15",
-            "description": DESCRIPTION,
-            "copyright": "<copyright header>",
-        }
-
-        with FamDBLeaf(TestDatabase.filenames[1], "r") as db:
-            self.assertEqual(db.get_metadata(), test_info)
-
-        # Root file: partition "0" → T_root_name "Root Node"
+        # the root says which release this is ...
         with FamDBRoot(TestDatabase.filenames[0], "r") as db:
-            self.assertEqual(
-                db.get_metadata(),
-                test_info,
-            )
+            self.assertEqual(db.get_metadata(), {
+                "famdb_version": FAMDB_VERSION,
+                "created": "<creation date>",
+                "name": "Test Dfam",
+                "db_version": "V1",
+                "date": "2020-07-15",
+                "description": DESCRIPTION,
+                "copyright": "<copyright header>",
+            })
+
+        # ... and a partition file does not: it can belong to several
+        with FamDBLeaf(TestDatabase.filenames[1], "r") as db:
+            self.assertEqual(db.get_metadata(), {
+                "famdb_version": FAMDB_VERSION,
+                "created": "<creation date>",
+                "partition": "cc.0",
+                "content_id": db.content_id(),
+            })
+            for release_attr in ("db_name", "db_version", "db_date", "db_copyright", "db_description"):
+                self.assertNotIn(release_attr, db.file.attrs)
 
     def test_get_history(self):
         substrings = [
@@ -127,9 +120,11 @@ class TestDatabase(unittest.TestCase):
         with FamDBLeaf(TestDatabase.filenames[2], "r") as db:
             self.assertEqual(db.get_partition_num(), "ch.1")
 
-    def test_get_file_info(self):
+    def test_partition_list(self):
         with FamDBRoot(TestDatabase.filenames[0], "r") as db:
-            self.assertDictEqual(db.get_file_info(), FILE_INFO)
+            self.assertEqual({k: r["T_root"] for k, r in db.partitions.items()}, ROOT_TAXA)
+            self.assertEqual([r["filename"] for r in db.partitions.values()],
+                             [os.path.basename(f) for f in TestDatabase.filenames[1:]])
 
     def test_is_root(self):
         with FamDBRoot(TestDatabase.filenames[0], "r") as db:
@@ -314,10 +309,6 @@ class TestDatabase(unittest.TestCase):
         with FamDBRoot(TestDatabase.filenames[0], "r") as db:
             self.assertEqual(db.get_sanitized_name(5), "Other_Genus")
 
-    def test_find_files(self):
-        with FamDBRoot(TestDatabase.filenames[0], "r") as db:
-            self.assertEqual(db.get_file_info(), FILE_INFO)
-
     def test_find_taxon(self):
         with FamDBRoot(TestDatabase.filenames[0], "r") as db:
             self.assertEqual(db.find_taxon(2), PC_HIGH)
@@ -380,15 +371,16 @@ class TestDatabase(unittest.TestCase):
     def test_show_files(self, mock_print):
         famdb = TestDatabase.famdb
         famdb.show_files()
+        cc, ch1, ch2, uc = (os.path.basename(f) for f in TestDatabase.filenames[1:])
         out = (
             "\nInstalled Components\n--------------------\n"
             "\n Curated Consensus:\n"
-            "     partition 0 [unittest.curated.consensus.0.h5]:  Root Node  3 families\n"
+            f"     partition 0 [{cc}]:  Root Node  3 families\n"
             "\n Curated HMMs:\n"
-            "     partition 1 [unittest.curated.hmm.1.h5]:  Root Node   3 families\n"
-            "     partition 2 [unittest.curated.hmm.2.h5]:  Genus Node  0 families\n"
+            f"     partition 1 [{ch1}]:  Root Node   3 families\n"
+            f"     partition 2 [{ch2}]:  Genus Node  0 families\n"
             "\n Uncurated Consensus:\n"
-            "     partition 1 [unittest.uncurated.consensus.1.h5]:  Other Genus  2 families\n"
+            f"     partition 1 [{uc}]:  Other Genus  2 families\n"
             "\n Uncurated HMMs:\n"
             "     [ Not Installed ]\n"
             "\n"

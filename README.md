@@ -22,9 +22,9 @@ tools such as [RepeatMasker] as an alternative to unindexed EMBL or HMM files.
 [Dfam]: https://www.dfam.org/
 [RepeatMasker]: http://www.repeatmasker.org/
 
-## File Format (v3)
+## File Format (v4)
 
-Version 3 organizes families into **components** by curation status and model
+FamDB organizes families into **components** by curation status and model
 type. Each component is independently partitioned across the taxonomy tree,
 allowing users to install only the data relevant to their use case.
 
@@ -41,22 +41,25 @@ A complete installation consists of a single root file plus one file per
 component partition:
 
 ```
-<base>.0.h5                          root (taxonomy + index, no family data)
-<base>.curated.consensus.0.h5        cc component, partition 0
-<base>.curated.hmm.1.h5             ch component, partition 1
-<base>.curated.hmm.2.h5             ch component, partition 2
-<base>.uncurated.consensus.1.h5     uc component, partition 1
-<base>.uncurated.hmm.1.h5           uh component, partition 1
+<base>.0.h5                             root (taxonomy + index, no family data)
+curated.consensus.0-2c81f0d7.h5         cc component, partition 0
+curated.hmm.0-9be45a10.h5               ch component, partition 0
+uncurated.consensus.1-5d0c7e3b.h5       uc component, partition 1
+uncurated.hmm.5-d65a6b3a.h5             uh component, partition 5
 ...
 ```
 
-The root file is always required. Component files are optional -- install only
-the components needed for your use case. For example, a tool that uses only
-consensus sequences needs only the `cc` and `uc` files.
+The root file is always required. Component files are optional -- install any
+subset of them. For example, a tool that uses only consensus sequences needs
+only the `cc` and `uc` files. Put the files in one directory, and pass its path
+to `famdb.py` via the `-i` option.
 
-All files from the same export must reside in the same directory. FamDB reports
-a warning if files from different export runs are detected. Pass the directory
-path to `famdb.py` via the `-i` option.
+A partition file's name ends in the start of its *content id*, which is worked
+out from the families in the file. A partition that does not change from one
+Dfam release to the next is the same file, with the same name, and need not be
+downloaded again. The root file says which release the directory holds and lists
+that release's partition files. FamDB stops if a file is not the one listed
+under its name, and warns about `.h5` files that are not listed.
 
 The `info` subcommand shows which components and partitions are installed and
 which are available but not yet downloaded. The `check` subcommand reports
@@ -172,12 +175,12 @@ Example output:
 
 ```
 FamDB Directory               : /data/famdb
-FamDB Creation Format Version : 3.0.0
-FamDB Creation Date           : 2025-01-15
+FamDB Creation Format Version : 4.0.0
+FamDB Creation Date           : 2027-01-15
 
 Database : Dfam
-Version  : 3.9
-Date     : 2025-01-10
+Version  : 5.1
+Date     : 2027-01-15
 
 Dfam - A database of transposable element (TE) sequence alignments and HMMs.
 
@@ -185,14 +188,13 @@ Installed Components
 --------------------
 
  Curated Consensus:
-     partition 0 [dfam.curated.consensus.0.h5]:  root          125,432 families
+     partition 0 [curated.consensus.0-2c81f0d7.h5]:  root  142,054 families
 
  Curated HMMs:
-     partition 0 [dfam.curated.hmm.0.h5]:        root           98,210 families
-     partition 1 [dfam.curated.hmm.1.h5]:        Bilateria      31,047 families
+     partition 0 [curated.hmm.0-9be45a10.h5]:  root  142,016 families
 
  Uncurated Consensus:
-     partition 0 [dfam.uncurated.consensus.0.h5]: root         542,100 families
+     partition 0 [uncurated.consensus.0-71aa06c4.h5]:  root  804 families
 
  Uncurated HMMs:
      [ Not Installed ]
@@ -285,7 +287,13 @@ and whether each is locally installed.
 
 ```
 famdb.py -i DB_DIR check [--component <cc|ch|uc|uh>] <term>
+famdb.py -i DB_DIR check --verify
 ```
+
+`--verify` compares every installed partition file with the MD5 in the root file,
+and exits with status 3 if one is damaged. It reads all the files, so it can take
+several minutes. A file that you added families to (`append`) is reported as
+modified locally.
 
 The check covers the queried taxon and all its ancestors, since ancestor-level
 partitions contribute families to any query for a descendant species. For
@@ -308,7 +316,7 @@ Partition check for 'Homo sapiens' (tax id: 9606):
                        partition 1 [Bilateria]:        present
   Uncurated Consensus  partition 0 [root]:             present
   Uncurated HMMs       partition 0 [root]:             present
-                       partition 50 [Eutheria]:        MISSING  [dfam.uncurated.hmm.50.h5]
+                       partition 50 [Eutheria]:        MISSING  [uncurated.hmm.50-<id>.h5]
 ```
 
 ### families
@@ -397,35 +405,39 @@ releases and are not intended for general use.
 
 ### download_dfam.py
 
-Interactive downloader for FamDB component files from the Dfam server.
+Downloader for FamDB files from the Dfam server.
 
 ```
-utils/download_dfam.py [-h] [-o OUTPUT_DIR] [-u URL] [--dry-run]
+utils/download_dfam.py [-h] [-o OUTPUT_DIR] [-u URL] [--update] [--dry-run]
 ```
 
-The script fetches the current release index from Dfam, presents a menu of
-available components and partitions, downloads the selected `.gz` files,
+The script fetches the current release's root file, presents a menu of the
+release's components and partitions, downloads the selected `.gz` files,
 validates MD5 checksums, and decompresses them into the output directory.
 
 | Option | Description |
 |:-------|:------------|
 | `-o OUTPUT_DIR` | Destination directory (default: `FAMDB_DATA_DIR` from `famdb.conf`, or `Libraries/famdb/`) |
 | `-u URL` | Override the Dfam download URL |
-| `--dry-run` | Show what would be downloaded without fetching anything |
+| `--update` | Bring the installed partitions up to the current release without asking: download the ones that changed, and remove the files they replace |
+| `--dry-run` | Show what would be downloaded (only the root file is fetched, to a temporary place) |
 
-Already-decompressed files are skipped automatically, making the script safe
-to re-run after a partial download.
+Partition files that are already there are skipped, making the script safe to
+re-run after a partial download. The new root file is put in place last, so an
+interrupted update leaves the old release working. An update stops if you have
+added families to a file with `append`, since they would be lost.
 
 ## HDF5 File Structure
 
-This section describes the internal layout of FamDB v3 HDF5 files for
+This section describes the internal layout of FamDB v4 HDF5 files for
 developers and advanced users.
 
 ### Overview
 
-FamDB v3 uses a multi-file layout. All files in a set share the same
-`uuid`, `db_version`, and `db_date` stored in both HDF5 attributes and a
-`file_info` JSON blob; mismatched values cause a startup error.
+FamDB v4 uses a multi-file layout. The root file belongs to one Dfam release and
+lists its partition files by content id. A partition file does not say which
+release it is from, because it can belong to several.
+`docs/partition-identity-design.md` explains the design.
 
 File locking is disabled for read-only opens since it is unreliable on
 network filesystems and unnecessary in the absence of concurrent writers.
@@ -439,40 +451,44 @@ taxonomy and lookup indexes but no family sequence data.
 
 | Attribute | Type | Description |
 |:----------|:-----|:------------|
-| `famdb_version` | str | Format version string, e.g. `"3.0.0"` |
+| `famdb_version` | str | Format version string, e.g. `"4.0.0"` |
 | `created` | str | ISO timestamp of file creation |
 | `db_name` | str | Database name, e.g. `"Dfam"` |
-| `db_version` | str | Dfam release version, e.g. `"3.9"` |
+| `db_version` | str | Dfam release version, e.g. `"5.1"` |
 | `db_date` | str | Release date (YYYY-MM-DD) |
 | `db_copyright` | str | Copyright notice |
 | `db_description` | str | Release description |
-| `file_info` | str | JSON blob (see below) |
 | `partition_num` | str | `"0"` for the root file |
 | `root` | bool | `True` |
 | `count_consensus` | int | Number of consensus sequences in this file |
 | `count_hmm` | int | Number of HMM profiles in this file |
 
-**`file_info` JSON schema:**
+**JSON datasets** (UTF-8 text stored as `uint8[]`):
+
+`Partitions` lists the release's partition files, keyed `"<component>.<N>"`:
 
 ```json
 {
-  "meta": {
-    "uuid":       "<shared UUID for this export set>",
-    "db_version": "<Dfam version>",
-    "db_date":    "<YYYY-MM-DD>"
-  },
-  "file_map": {
-    "0":    { "filename": "...", "T_root": 1, "T_root_name": "root", "F_roots": [], "F_roots_names": [] },
-    "cc.0": { "filename": "...", "T_root": 1, "T_root_name": "root", "F_roots": [1], "F_roots_names": [] },
-    "ch.1": { "filename": "...", "T_root": 1, "T_root_name": "root", "F_roots": [1], "F_roots_names": [] },
-    "uc.1": { "filename": "...", "T_root": 5, "T_root_name": "Bilateria", "F_roots": [5], "F_roots_names": [] }
+  "uh.5": {
+    "filename": "uncurated.hmm.5-d65a6b3a.h5",
+    "content_id": "d65a6b3a...", "md5": "...", "size": 5697386452,
+    "T_root": 7711, "T_root_name": "Chordata",
+    "consensus": 0, "hmm": 497310,
+    "famdb_version": "4.0.0", "model_codec": "hmmpack", "first_release": "5.1"
   }
 }
 ```
 
-`file_map` keys are `"0"` for the root file and `"<component>.<N>"` for each
-component partition. `T_root` is the NCBI taxon ID of the highest-level taxon
-whose families are stored in that partition file.
+`T_root` is the NCBI taxon ID of the highest-level taxon whose families are
+stored in that partition file.
+
+`SharedText` holds the text that families refer to by id:
+`{"classes": {"DFC:0000114": [path, RepeatMasker type, subtype]}, "contributors":
+{"735": name}, "citations": {DOI: {"title", "authors", "journal"}}}`.
+
+`HiddenFamilies` (`{"uh.5": [accession, ...]}`) lists families that are in a
+partition file kept from an earlier release but are no longer in Dfam, such as
+an uncurated family that became a curated one. FamDB treats them as absent.
 
 **Groups and datasets:**
 
@@ -507,17 +523,22 @@ for performance; the `--complete` flag switches to the full `Children` /
 `PartitionCache` is loaded entirely into memory at startup to enable fast
 taxon-to-partition routing without per-node HDF5 reads.
 
-### Component files (`<base>.<curated|uncurated>.<consensus|hmm>.<N>.h5`)
+### Partition files (`<curated|uncurated>.<consensus|hmm>.<N>-<id>.h5`)
 
 Component files store the actual family data for one component type and one
 partition of the taxonomy tree.
 
 **HDF5 file-level attributes:**
 
-Same as the root file, plus:
+`famdb_version`, `created`, `count_consensus` and `count_hmm` as in the root file,
+and:
 
 | Attribute | Type | Description |
 |:----------|:-----|:------------|
+| `content_id` | str | SHA-256 over the families in the file (`famdb_partitions.py`) |
+| `root_taxon` | int | The partition's `T_root` |
+| `model_codec` | str | How HMMs are stored: `gzip` or `hmmpack` |
+| `modified_locally` | bool | Set when families were added with `append` |
 | `component_type` | str | One of `cc`, `ch`, `uc`, `uh` |
 | `partition_num` | str | Component key, e.g. `"ch.1"` |
 | `root` | bool | `False` |
@@ -564,17 +585,21 @@ omitted (e.g. consensus fields are absent from HMM files and vice versa).
 | `accession` | str | Dfam accession (e.g. `DF000000001`) |
 | `version` | int | Family version number |
 | `length` | int | Consensus or model length in bp |
-| `classification` | str | Semicolon-delimited classification path |
-| `repeat_type` | str | RepeatMasker type (e.g. `SINE`) |
-| `repeat_subtype` | str | RepeatMasker subtype (e.g. `MIR`) |
+| `classification_id` | str | Dfam classification ontology id, e.g. `DFC:0000114` |
+| `author_ids` | str | Contributor ids in order, e.g. `735;12` |
+| `citation_ids` | str | JSON: `[[DOI, order added], ...]` |
 | `clades` | list | NCBI taxon IDs this family is assigned to |
 | `search_stages` | str | Comma-separated RepeatMasker search stage numbers |
 | `buffer_stages` | str | Comma-separated RepeatMasker buffer stage numbers |
 | `aliases` | str | Alternative names / cross-references |
-| `citations` | str | Literature references |
 | `description` | str | Free-text description |
 | `date_created` | str | Creation date |
 | `date_modified` | str | Last modification date |
+
+The class path, RepeatMasker type and subtype, author names and citation text for
+those ids are in the root file's `SharedText`. A family imported from an EMBL or HMM
+file (`append`, `--from-embl`) has no ids, and is stored with the text itself, in
+`classification`, `repeat_type`, `repeat_subtype`, `author` and `citations`.
 
 **Consensus-only fields (present in `cc` and `uc` files):**
 

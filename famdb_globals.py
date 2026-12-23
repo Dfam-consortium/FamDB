@@ -35,11 +35,21 @@ COMPONENT_META = {
     COMPONENT_UH: (False, True),
 }
 
-# Filename patterns for v3 format
-# Root file:      <base>.0.h5
-# Component file: <base>.<curated|uncurated>.<consensus|hmm>.<N>.h5
+# Maps component type -> (curated_str, model_str) used in filenames
+COMPONENT_FILE_PARTS = {
+    COMPONENT_CC: ("curated",   "consensus"),
+    COMPONENT_CH: ("curated",   "hmm"),
+    COMPONENT_UC: ("uncurated", "consensus"),
+    COMPONENT_UH: ("uncurated", "hmm"),
+}
+
+# Filenames
+# Root file:      <base>.0.h5, e.g. dfam51.0.h5
+# Partition file: <curated|uncurated>.<consensus|hmm>.<N>-<start of its content id>.h5
+#                 (famdb_partitions.partition_filename); the root file lists the names
+# Format 3 partition files were <base>.<curated|uncurated>.<consensus|hmm>.<N>.h5
 FAMDB_ROOT_FILE_RE = re.compile(r"^(.+)\.0\.h5$")
-FAMDB_COMPONENT_FILE_RE = re.compile(
+FAMDB_V3_COMPONENT_FILE_RE = re.compile(
     r"^(.+)\.(curated|uncurated)\.(consensus|hmm)\.(\d+)\.h5$"
 )
 
@@ -53,14 +63,12 @@ META_CREATED = "created"
 META_FAMDB_VERSION = "famdb_version"
 META_META = "meta"
 META_UUID = "uuid"
-META_FILE_MAP = "file_map"
-META_FILE_INFO = "file_info"
 
 # DF####### or DF########## or DR####### or DR##########
 dfam_acc_pat = re.compile("^(D[FR])([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{3,6}$")
 
 # The current version of the file format
-FAMDB_VERSION = "3.0.0"
+FAMDB_VERSION = "4.0.0"
 
 DESCRIPTION = (
     "Dfam - A database of transposable element (TE) sequence alignments and HMMs."

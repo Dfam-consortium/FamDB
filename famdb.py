@@ -66,6 +66,7 @@ from famdb_globals import (
 )
 from famdb_classes import FamDB
 from famdb_helper_methods import filter_curated, finish_model, ordered_prefetch, pending_model
+from famdb_partitions import md5_file, partition_sort_key
 import famdb_repbase
 
 # Exit status when families that apply to a query could not be output (e.g. their
@@ -410,8 +411,45 @@ def command_lineage(args):
         raise ValueError("Unimplemented lineage format: %s" % args.format)
 
 
+def verify_files(db_dir):
+    """
+    Compares the size and md5 of every installed partition file with the root file's list.
+    Returns True if they are all intact. A file that families were appended to cannot be
+    compared; it is reported, but it is not an error.
+    """
+    intact = True
+    print()
+    for key in sorted(db_dir.partitions, key=partition_sort_key):
+        record = db_dir.partitions[key]
+        component, number = key.split(".")
+        leaf = db_dir.components[component].get(int(number))
+        if leaf is None:
+            continue
+        if leaf.is_modified():
+            result = "modified locally (families were appended), not compared"
+        elif os.path.getsize(leaf.filename) != record["size"]:
+            result = "DAMAGED: wrong size, please download it again"
+        elif md5_file(leaf.filename) != record["md5"]:
+            result = "DAMAGED: wrong md5, please download it again"
+        else:
+            result = "OK"
+        intact = intact and not result.startswith("DAMAGED")
+        print(f"  {record['filename']}  {result}", flush=True)
+    print()
+    return intact
+
+
 def command_check(args):
-    """The 'check' command reports which component partitions are locally installed for a taxon."""
+    """The 'check' command reports which component partitions are locally installed for a taxon,
+    or with --verify whether the installed files are intact."""
+
+    if args.verify:
+        args.incomplete = not verify_files(args.db_dir)
+    if not args.term:
+        if not args.verify:
+            LOGGER.error("check needs a species or taxon, or --verify")
+            sys.exit(2)
+        return
 
     target_id, _ = args.db_dir.resolve_one_species(args.term)
     if not target_id:
@@ -707,7 +745,7 @@ def _left_out_message(db_dir, partitions, left_out, term):
         f"{'was' if left_out == 1 else 'were'} left out of the HMM output: "
         f"{'its HMM is' if left_out == 1 else 'their HMMs are'} in partitions that are not "
         f"installed: {', '.join(_partition_names(db_dir, partitions))}.  Please use "
-        f"'./famdb.py check \"{term}\"' and FamDB/utils/download_famdb.py to install them."
+        f"'./famdb.py check \"{term}\"' and FamDB/utils/download_dfam.py to install them."
     )
 
 
@@ -737,7 +775,7 @@ def _warn_uninstalled_partitions(args, is_hmm):
     if missing:
         LOGGER.warning(
             "The families in %d partition file(s) that are not installed are not included: "
-            "%s.  Use FamDB/utils/download_famdb.py to install them.",
+            "%s.  Use FamDB/utils/download_dfam.py to install them.",
             len(missing), ", ".join(_partition_names(db_dir, missing)),
         )
 
@@ -783,7 +821,7 @@ def _report_unknown_family(db_dir, term, log=LOGGER.error):
     if missing:
         log(
             "No family with accession or name '%s' in the installed files.  %d partition "
-            "file(s) that could hold it are not installed: %s.  Use FamDB/utils/download_famdb.py "
+            "file(s) that could hold it are not installed: %s.  Use FamDB/utils/download_dfam.py "
             "to install them.",
             term, len(missing), ", ".join(_partition_names(db_dir, missing)),
         )
@@ -943,6 +981,7 @@ def command_append(args):
 
         for part_num, leaf in add_leaves.items():
             try:
+                args.db_dir.append_touch(leaf, message, rec)
                 leaf.add_family(entry)
                 # Update root Lookup/ByTaxon for this family
                 args.db_dir.files[0]._add_family_taxon_links(acc, entry.clades)
@@ -1127,8 +1166,13 @@ famdb.py families --help
         help=f"restrict check to one or more component types ({', '.join(COMPONENT_TYPES)}); may be repeated",
     )
     p_check.add_argument(
+        "--verify",
+        action="store_true",
+        help="compare every installed file with the md5 in the root file (reads all of them)",
+    )
+    p_check.add_argument(
         "term",
-        nargs="+",
+        nargs="*",
         help="search term. Can be an NCBI taxonomy identifier or an unambiguous scientific or common name",
     )
     p_check.set_defaults(func=command_check)

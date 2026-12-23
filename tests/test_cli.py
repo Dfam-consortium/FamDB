@@ -60,14 +60,7 @@ class TestCliOutput(unittest.TestCase):
         file_dir = f"{TEST_DIR}/cli"
         os.makedirs(file_dir, exist_ok=True)
         db_dir = f"{file_dir}/unittest"
-        init_db_file(db_dir)
-        filenames = [
-            f"{db_dir}.0.h5",
-            f"{db_dir}.curated.consensus.0.h5",
-            f"{db_dir}.curated.hmm.1.h5",
-            f"{db_dir}.curated.hmm.2.h5",
-            f"{db_dir}.uncurated.consensus.1.h5",
-        ]
+        filenames = list(init_db_file(db_dir).values())
         TestCliOutput.filenames = filenames
         TestCliOutput.file_dir = file_dir
         TestCliOutput.tests_dir = os.path.join(os.path.dirname(__file__), "cli")

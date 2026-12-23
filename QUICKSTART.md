@@ -26,66 +26,38 @@ https://github.com/Dfam-consortium/FamDB/releases/latest
 ## Step 1: Download Dfam component files
 
 Run the interactive downloader from the FamDB install directory.
-The script connects to the Dfam server and presents a menu of available
-components and partitions.  For most use cases, download:
-
-- **Root** (required) -- taxonomy index, no family data
-- **Curated consensus** -- curated families with consensus sequences
+The script gets the root file of the current Dfam release (taxonomy and indexes, no
+family data; always required) and presents a menu of the release's components and
+partitions.  For most use cases, download the **curated consensus** component.
 
 ```
 % cd FamDB-#.#.#
 % python3 utils/download_dfam.py
-#
-# download_dfam.py
-#
-#
-# To identify the minimal set of partitions to download for a given
-# species or taxon, simply download the root partition first, and then
-# query the release details using:
-#    ./famdb.py check <species or taxon>
-#
-Output directory: /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb  [default]
-Release: RELEASE_DFAM_4_0
-Fetching file listing from https://www.dfam.org/releases/Dfam_4.0/families/FamDB/ ...
-Fetching partition size estimates...
-
+...
 Available components:
-   1. Root (taxonomy index) [required]
-        [root] -- partition 0  (58 MB)
-   2. Curated consensus sequences [optional]
-        [curated.consensus] -- partition 0  (27 MB)
-   3. Curated profile HMMs [optional]
-        [curated.hmm] -- partitions 0-1 (2 total)  (49 MB to 1.9 GB compressed per partition)
-   4. Uncurated consensus sequences [optional]
-        [uncurated.consensus] -- partitions 0-1 (2 total)  (258 KB to 3.8 GB compressed per partition)
-   5. Uncurated profile HMMs [optional]
-        [uncurated.hmm] -- partitions 0-109 (110 total)  (1.1 GB to 1.8 GB compressed per partition)
-
-  Complete Dfam 4.0 download would be ~165.9 GB compressed.
+   1. Curated consensus sequences
+        [curated.consensus] -- partition 0  (... compressed)
+   2. Curated profile HMMs
+        [curated.hmm] -- partition 0  (... compressed)
+   3. Uncurated consensus sequences
+        [uncurated.consensus] -- partitions 0-4 (5 total)  (...)
+   4. Uncurated profile HMMs
+        [uncurated.hmm] -- partitions 0-12 (13 total)  (...)
 
 Enter numbers to download (e.g. '1,3' or 'all'):
   (Components with multiple partitions will prompt for partition selection.)
-> 1,2
-
-  Root (taxonomy index): only 1 partition (0), selecting it.
+> 1
 
   Curated consensus sequences: only 1 partition (0), selecting it.
-
-Downloading 2 file(s) to: /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb
-
-[1/2] root partition 0
-    dfam40.0.h5.gz.md5: 100%  0.0 MB
-    dfam40.0.h5.gz: 100%  57.9 MB
-    MD5 OK: dfam40.0.h5.gz
-    Decompressing dfam40.0.h5.gz ... done -> dfam40.0.h5
-[2/2] curated.consensus partition 0
-    dfam40.curated.consensus.0.h5.gz.md5: 100%  0.0 MB
-    dfam40.curated.consensus.0.h5.gz: 100%  27.0 MB
-    MD5 OK: dfam40.curated.consensus.0.h5.gz
-    Decompressing dfam40.curated.consensus.0.h5.gz ... done -> dfam40.curated.consensus.0.h5
-
+...
 --- Summary ---
-  2/2 completed successfully
+  1/1 completed successfully
+```
+
+When a new Dfam release comes out, get the partitions that changed with:
+
+```
+% python3 utils/download_dfam.py --update
 ```
 
 ---
@@ -95,18 +67,18 @@ Downloading 2 file(s) to: /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb
 ```
 % python3 famdb.py info
 
-FamDB Directory               : /u3/home/rhubley/projects/Claude/FamDB/Libraries/famdb
-FamDB Creation Format Version : 3.0.0
-FamDB Creation Date           : 2026-05-28 13:38:48.030055
+FamDB Directory               : /data/FamDB/Libraries/famdb
+FamDB Creation Format Version : 4.0.0
+FamDB Creation Date           : 2027-01-15 13:38:48.030055
 
-Database : Dfam withRBRM
-Version  : 4.0
-Date     : 2026-05-22
+Database : Dfam
+Version  : 5.1
+Date     : 2027-01-15
 
 Dfam - A database of transposable element (TE) sequence alignments and HMMs.
 
 2 Partitions Present
-Total consensus sequences present: 75511
+Total consensus sequences present: 142054
 Total HMMs present               : 0
 
 
@@ -114,23 +86,18 @@ Installed Components
 --------------------
 
  Curated Consensus:
-     partition 0 [dfam40.curated.consensus.0.h5]:  root  75,511 families
+     partition 0 [curated.consensus.0-67f3527f.h5]:  root  142,054 families
 
  Curated HMMs:
-     partition 0 [dfam40.curated.hmm.0.h5]:  root       --- not present ---
-     partition 1 [dfam40.curated.hmm.1.h5]:  Bilateria  --- not present ---
-
- Uncurated Consensus:
-     partition 0 [dfam40.uncurated.consensus.0.h5]:  root       --- not present ---
-     partition 1 [dfam40.uncurated.consensus.1.h5]:  Eukaryota  --- not present ---
-
- Uncurated HMMs:
-     partition 0 [dfam40.uncurated.hmm.0.h5]:      root                           --- not present ---
-     partition 1 [dfam40.uncurated.hmm.1.h5]:      Pooideae                       --- not present ---
-     partition 2 [dfam40.uncurated.hmm.2.h5]:      Panicoideae                    --- not present ---
-     partition 3 [dfam40.uncurated.hmm.3.h5]:      Poaceae                        --- not present ---
-     partition 4 [dfam40.uncurated.hmm.4.h5]:      Petrosaviidae                  --- not present ---
+     partition 0 [curated.hmm.0-dc45ca0c.h5]:  root  --- not present ---
 ...
+```
+
+A file's name ends in an id of its contents, so the names differ from release to
+release only for the partitions that changed.  To check that the files are intact:
+
+```
+% python3 famdb.py check --verify
 ```
 
 ---
@@ -145,18 +112,11 @@ Installed Components
 Partition check for 'Mus musculus' (tax id: 10090):
 
   Curated Consensus    partition 0 [root]:  present
-  Curated HMMs         partition 0 [root]:  MISSING  [dfam40.curated.hmm.0.h5]
-                       partition 1 [Bilateria]:  MISSING  [dfam40.curated.hmm.1.h5]
-  Uncurated Consensus  partition 0 [root]:  MISSING  [dfam40.uncurated.consensus.0.h5]
-                       partition 1 [Eukaryota]:  MISSING  [dfam40.uncurated.consensus.1.h5]
-  Uncurated HMMs       partition 0 [root]:  MISSING  [dfam40.uncurated.hmm.0.h5]
-                       partition 70 [Rodentia]:  MISSING  [dfam40.uncurated.hmm.70.h5]
-                       partition 73 [Eutheria]:  MISSING  [dfam40.uncurated.hmm.73.h5]
-                       partition 92 [Euteleostomi]:  MISSING  [dfam40.uncurated.hmm.92.h5]
-                       partition 93 [Vertebrata <vertebrates>]:  MISSING  [dfam40.uncurated.hmm.93.h5]
-                       partition 94 [Deuterostomia]:  MISSING  [dfam40.uncurated.hmm.94.h5]
-                       partition 95 [Bilateria]:  MISSING  [dfam40.uncurated.hmm.95.h5]
-                       partition 96 [Metazoa]:  MISSING  [dfam40.uncurated.hmm.96.h5]
+  Curated HMMs         partition 0 [root]:  MISSING  [curated.hmm.0-dc45ca0c.h5]
+  Uncurated Consensus  partition 0 [root]:  MISSING  [uncurated.consensus.0-fc017f90.h5]
+                       ...
+  Uncurated HMMs       partition 0 [root]:  MISSING  [uncurated.hmm.0-76d04588.h5]
+                       ...
 ```
 
 ### Browse the taxonomy lineage with family counts

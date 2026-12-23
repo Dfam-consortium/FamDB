@@ -20,7 +20,7 @@ import famdb_model_codec as mc
 from famdb_classes import FamDBLeaf
 from famdb_globals import COMPONENT_CH, COMPONENT_UH
 from famdb_helper_methods import accession_bin
-from .doubles import make_family, FILE_INFO, DB_INFO
+from .doubles import make_family
 
 try:
     import pyhmmpack
@@ -47,7 +47,7 @@ class Base(unittest.TestCase):
 
     def write(self, codec, model=None, blob=None):
         with FamDBLeaf(self.path, "w", component_type=COMPONENT_CH, model_codec=codec) as db:
-            db.set_metadata("ch.1", FILE_INFO, *DB_INFO)
+            db.set_partition("ch.1", 1)
             db.add_family(make_family("TEST0001", [1], "ACGT", model), model_blob=blob)
             db.finalize()
 
@@ -243,13 +243,10 @@ class TestExportCodec(unittest.TestCase):
                 blob = b"not a model" if i == garbage_at else self.db_blob(i, source)
                 pickle.dump((fam, blob), pf)
         args = argparse.Namespace(from_embl=[], from_hmm=[], model_codec=codec, codec_threads=4)
-        metadata = {k: v for k, v in zip(
-            [export_dfam.META_FILE_INFO, export_dfam.META_DB_NAME, export_dfam.META_DB_VERSION,
-             export_dfam.META_DB_DATE, export_dfam.META_DB_COPYRIGHT], [FILE_INFO, *DB_INFO])}
         out = os.path.join(self.tmp, f"{source}-to-{codec}")
         stats = export_dfam.build_component_from_pickles(
-            args, COMPONENT_UH, 1, [chunk], out, [1], metadata, {})
-        return f"{out}.uncurated.hmm.1.h5", stats
+            args, COMPONENT_UH, 1, [chunk], out, [1], 1, {})
+        return stats["filename"], stats
 
     def test_hmmpack_export_reads_back_identical(self):
         path, stats = self.build(mc.HMMPACK)

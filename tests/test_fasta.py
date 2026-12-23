@@ -13,14 +13,7 @@ class TestFASTA(unittest.TestCase):
         file_dir = f"{TEST_DIR}/fasta"
         os.makedirs(file_dir, exist_ok=True)
         db_dir = f"{file_dir}/unittest"
-        init_db_file(db_dir)
-        filenames = [
-            f"{db_dir}.0.h5",
-            f"{db_dir}.curated.consensus.0.h5",
-            f"{db_dir}.curated.hmm.1.h5",
-            f"{db_dir}.curated.hmm.2.h5",
-            f"{db_dir}.uncurated.consensus.1.h5",
-        ]
+        filenames = list(init_db_file(db_dir).values())
         TestFASTA.filenames = filenames
         TestFASTA.file_dir = file_dir
 

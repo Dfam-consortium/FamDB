@@ -13,11 +13,17 @@ bytes a file of a given codec stores, and db_text() gives its HMMER3 text.
 pyhmmpack is imported only when an hmmpack blob or codec is involved.
 """
 import gzip
+import importlib.util
 
 CODEC_ATTR = "model_codec"
 GZIP = "gzip"
 HMMPACK = "hmmpack"
 CODECS = (GZIP, HMMPACK)
+
+
+def can_read(codec):
+    """Whether this installation can decode models stored with 'codec'."""
+    return codec != HMMPACK or importlib.util.find_spec("pyhmmpack") is not None
 
 
 def _pyhmmpack():
@@ -46,7 +52,7 @@ def compress(text, codec):
     if isinstance(text, str):
         text = text.encode()
     if codec == GZIP:
-        return gzip.compress(text)
+        return gzip.compress(text, mtime=0)   # no time stamp: the same text, the same bytes
     if codec == HMMPACK:
         return _pyhmmpack().encode(text)
     raise ValueError(f"Unknown model codec '{codec}'")

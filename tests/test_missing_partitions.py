@@ -21,7 +21,8 @@ class TestMissingPartitions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp(prefix="famdb-missing-")
-        init_db_file(os.path.join(cls.dir, "unittest"))
+        files = init_db_file(os.path.join(cls.dir, "unittest"))
+        cls.hmm1, cls.hmm2 = (os.path.basename(files[k]) for k in ("ch.1", "ch.2"))
         famdb = FamDB(cls.dir, "r+")
         famdb.build_pruned_tree()
         famdb.close()
@@ -51,19 +52,19 @@ class TestMissingPartitions(unittest.TestCase):
 
     def test_missing_hmm_partition_is_reported(self):
         # Genus (4) needs HMM partitions 1 (root) and 2 (Genus); TEST0004 is in 2
-        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        partial_dir = self.without("curated.hmm.2-*.h5")
         result = self.run_famdb(partial_dir, "families", "--format", "hmm", "-ad", "4")
         self.assertIn("<model1>", result.stdout)  # partition 1 still comes out
         self.assertIn("1 family for '4' was left out of the HMM output", result.stderr)
-        self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
-        self.assertNotIn("unittest.curated.hmm.1.h5", result.stderr)
+        self.assertIn(self.hmm2 + " [Genus Node]", result.stderr)
+        self.assertNotIn(self.hmm1, result.stderr)
         # The answer is incomplete, so it is an error (the user, 2026-12-17)
         self.assertEqual(result.returncode, 3)
 
     def test_missing_hmm_partition_is_reported_for_one_family(self):
-        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        partial_dir = self.without("curated.hmm.2-*.h5")
         result = self.run_famdb(partial_dir, "family", "--format", "hmm", "TEST0004")
-        self.assertIn("unittest.curated.hmm.2.h5", result.stderr)
+        self.assertIn(self.hmm2, result.stderr)
         self.assertEqual(result.returncode, 3)
 
     def test_a_family_with_no_hmm_partition_is_not_reported(self):
@@ -92,18 +93,18 @@ class TestMissingPartitions(unittest.TestCase):
 
     def test_a_whole_database_query_warns_but_is_not_an_error(self):
         # root with descendants reads whatever is installed (the user: a warning, not an error)
-        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        partial_dir = self.without("curated.hmm.2-*.h5")
         for term in ("1", "root"):
             result = self.run_famdb(partial_dir, "families", "--format", "hmm", "-d", term)
             self.assertIn("<model1>", result.stdout)
             self.assertIn("WARNING", result.stderr)
-            self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
+            self.assertIn(self.hmm2 + " [Genus Node]", result.stderr)
             self.assertNotIn("ERROR", result.stderr)
             self.assertEqual(result.returncode, 0)
         # the warning comes before the output
         merged = subprocess.run([sys.executable, FAMDB, "-i", partial_dir, "families", "--format", "hmm",
                                  "-d", "1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
-        self.assertLess(merged.index("unittest.curated.hmm.2.h5"), merged.index("<model1>"))
+        self.assertLess(merged.index(self.hmm2), merged.index("<model1>"))
 
     def test_a_whole_database_query_with_everything_installed_says_nothing(self):
         result = self.run_famdb(self.dir, "families", "--format", "hmm", "-d", "1")
@@ -128,10 +129,10 @@ class TestMissingPartitions(unittest.TestCase):
             self.assertEqual(result.returncode, 3)
 
     def test_an_unknown_family_names_the_partitions_that_are_not_installed(self):
-        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        partial_dir = self.without("curated.hmm.2-*.h5")
         result = self.run_famdb(partial_dir, "family", "--format", "summary", "NoSuchFamily")
         self.assertIn("No family with accession or name 'NoSuchFamily' in the installed files", result.stderr)
-        self.assertIn("unittest.curated.hmm.2.h5 [Genus Node]", result.stderr)
+        self.assertIn(self.hmm2 + " [Genus Node]", result.stderr)
         self.assertNotIn("data integrity", result.stderr)
         self.assertEqual(result.returncode, 3)
 
@@ -150,7 +151,7 @@ class TestMissingPartitions(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
 
     def test_consensus_output_is_not_affected(self):
-        partial_dir = self.without("unittest.curated.hmm.2.h5")
+        partial_dir = self.without("curated.hmm.2-*.h5")
         result = self.run_famdb(partial_dir, "families", "--format", "fasta_name", "-ad", "4", "--curated")
         self.assertNotIn("left out", result.stderr)
         self.assertEqual(result.returncode, 0)

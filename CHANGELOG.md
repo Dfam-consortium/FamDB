@@ -3,8 +3,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## Unreleased (Dfam 5.1)
+## Unreleased: 4.0.0 (Dfam 5.1)
+### Breaking Changes
+- File format 4.0.0: a partition file is identified by its contents, not by the release or
+  export it came from, so a partition that does not change can be shared by several Dfam
+  releases (`docs/partition-identity-design.md`). This version does not read format 3 files,
+  and FamDB 3.0.0 refuses these.
+- Partition files are named `<curated|uncurated>.<consensus|hmm>.<N>-<id>.h5`, where the id
+  is the start of the content id. The root file is still `<base>.0.h5`. It lists the
+  release's partition files, with their ids, sizes and MD5s, and is the only file that
+  records the Dfam version, date, description and copyright.
+- Partitions refer to classes, authors and citations by id; the text is in the root file.
 ### Added
+- `famdb.py check --verify`: compares the installed files with the MD5s in the root file.
+- `utils/download_dfam.py --update`: gets only the partitions that changed. The script reads
+  the root file's list instead of the names in the directory listing.
+- The root file can list families to hide: ones in a reused partition that Dfam no longer has.
+- `utils/export_dfam.py` accepts a partition plan made for an earlier release or date, and
+  adds taxa that are new since then. It writes `<out>-digests/`, a digest of every family.
 - `famdb.py families -f repbase` and `utils/export_repbase.py`: curated families in the
   Repbase EMBL layout of the RepBase*.embl releases (`famdb_repbase.py`). The export writes
   one `<division>.ref` file per Repbase division and a `version` file; a family goes in the
@@ -25,6 +41,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Dfam itself (curated DF families), so the RepBase RepeatMasker Edition is no longer
   merged into FamDB.
 ### Changed
+- Files that do not belong to the release are named in a warning; files with another prefix
+  used to be skipped silently. A file that is not the partition listed under its name is an
+  error with exit status 1 (a mismatch used to exit 0).
+- `append` changes only the root file and the partitions that receive families, and
+  `edit_description` and `utils/set_ver_date.py` only the root file. They used to write to
+  every file. A file that is a link is copied before it is changed.
+- The export makes the taxon index while it builds the files, instead of scanning them again.
 - The export writes one threshold (`TH`) line per taxon. Where a taxon has more than one
   current assembly (Dfam 5.1: GRCh38 and T2T-CHM13 for human), GA, TC and NC are each the
   highest of its assemblies' values, and the FDR is that of the assembly giving the GA.
@@ -41,6 +64,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   not excluded with `-e`); it exits 0.
 - A command that fails now exits with status 1 (it printed the traceback and exited 0).
 ### Fixed
+- Messages about missing partitions named a script that does not exist
+  (`download_famdb.py`); it is `utils/download_dfam.py`.
 - EMBL CDS features (`-f embl`, `embl_meta`; `utils/exportHMMAndEMBL.py`), now the same
   as the Dfam API's: INSDC locations, 1-based, with `join(...)` for several spans and
   `complement(...)` on the minus strand (they were the stored 0-based start..end, e.g.

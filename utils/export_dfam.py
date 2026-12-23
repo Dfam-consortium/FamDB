@@ -123,6 +123,7 @@ SEE ALSO:
 
 import argparse
 import datetime
+import gzip
 import itertools
 import json
 import logging
@@ -154,8 +155,6 @@ from famdb_globals import (
     META_META,
     META_DB_VERSION,
     META_DB_DATE,
-    META_FILE_MAP,
-    META_FILE_INFO,
     META_DB_NAME,
     META_DB_COPYRIGHT,
     META_DB_DESCRIPTION,
@@ -163,11 +162,11 @@ from famdb_globals import (
     COMPONENT_CH,
     COMPONENT_UC,
     COMPONENT_UH,
+    COMPONENT_FILE_PARTS,
     COMPONENT_META,
     COMPONENT_TYPES,
-    GROUP_FAMILIES,
 )
-from famdb_helper_methods import families_iterator, accession_bin
+from famdb_partitions import install_partitions, partition_sort_key
 
 
 # Dfam admin dependencies -- set PYTHONPATH to include Dfam-Schema/ORMs/python (formerly Schemata/ORMs/python) and Lib
@@ -186,17 +185,9 @@ from famdb_data_loaders import (
     load_taxonomy_from_dump,
     iterate_db_families,
     iterate_db_families_by_ids,
+    load_shared_text,
     read_hmm_families,
 )
-
-# Maps component type to (curated_str, model_str) used in filenames
-COMPONENT_FILE_PARTS = {
-    COMPONENT_CC: ("curated",   "consensus"),
-    COMPONENT_CH: ("curated",   "hmm"),
-    COMPONENT_UC: ("uncurated", "consensus"),
-    COMPONENT_UH: ("uncurated", "hmm"),
-}
-
 
 def _taxon_scientific_name(tax_db, tax_id):
     """Return the scientific name for a tax_id from tax_db, or str(tax_id)."""
@@ -208,52 +199,45 @@ def _taxon_scientific_name(tax_db, tax_id):
     return str(tax_id)
 
 
-def build_component_file_map(out_str, cc_F, ch_F, uc_F, uh_F, tax_db):
+def complete_partition_plan(session, nodes_by_component):
     """
-    Build the META_FILE_MAP dict for all v3 component files.
+    Let a partition plan made earlier (partition_dfam.py) serve the database as it is now:
+    a taxon that has families but is not in the plan goes, with the ancestors the plan
+    lacks, into the partitions of its nearest ancestor that is in it. Without this its
+    families would be left out of the export. Keeping a plan keeps the partitions that did
+    not change (docs/partition-identity-design.md).
 
-    Keys follow the pattern "<component_type>.<partition_num>" (e.g. "cc.0",
-    "ch.1") plus "0" for the root file.
+    nodes_by_component: {component: {partition number: [tax_id, ...]}}, updated in place.
+    Returns the set of taxa added.
     """
-    file_map = {}
-
-    # Root entry
-    root_tax_id = 1
-    file_map["0"] = {
-        "T_root": root_tax_id,
-        "filename": f"{os.path.basename(out_str)}.0.h5",
-        "F_roots": [root_tax_id],
-        "T_root_name": _taxon_scientific_name(tax_db, root_tax_id),
-        "F_roots_names": [],
-    }
-
-    component_F_map = [
-        (COMPONENT_CC, cc_F),
-        (COMPONENT_CH, ch_F),
-        (COMPONENT_UC, uc_F),
-        (COMPONENT_UH, uh_F),
-    ]
-    for comp_type, F_dict in component_F_map:
-        if not F_dict:
-            continue
-        curated_str, model_str = COMPONENT_FILE_PARTS[comp_type]
-        for n, partition in F_dict.items():
-            key = f"{comp_type}.{n}"
-            t_root = partition["T_root"]
-            f_roots = partition.get("F_roots", [])
-            f_roots_names = [
-                _taxon_scientific_name(tax_db, r)
-                for r in f_roots
-                if r != t_root
-            ]
-            file_map[key] = {
-                "T_root": t_root,
-                "filename": f"{os.path.basename(out_str)}.{curated_str}.{model_str}.{n}.h5",
-                "F_roots": f_roots,
-                "T_root_name": _taxon_scientific_name(tax_db, t_root),
-                "F_roots_names": f_roots_names,
-            }
-    return file_map
+    where = {comp: {tax_id: part for part, nodes in parts.items() for tax_id in nodes}
+             for comp, parts in nodes_by_component.items() if parts}
+    if not where:
+        return set()
+    planned = set.intersection(*(set(w) for w in where.values()))
+    with_families = {t for (t,) in session.execute(
+        select(dfam.t_family_clade.c.dfam_taxdb_tax_id).distinct())}
+    added = set()
+    for tax_id in sorted(with_families - planned):
+        path = []
+        while tax_id not in planned:
+            path.append(tax_id)
+            parent = session.execute(
+                select(dfam.NcbiTaxdbNodes.parent_id).where(dfam.NcbiTaxdbNodes.tax_id == tax_id)
+            ).scalar_one_or_none()
+            if parent is None or parent == tax_id:
+                raise Exception(f"Taxon {path[0]} has families, but its lineage does not reach "
+                                "the partition plan: rerun partition_dfam.py")
+            tax_id = parent
+        for comp, located in where.items():
+            part = located[tax_id]
+            for new in path:
+                if new not in located:
+                    located[new] = part
+                    nodes_by_component[comp][part].append(new)
+        planned.update(path)
+        added.update(path)
+    return added
 
 
 def build_partition_cache(cc_nodes, ch_nodes, uc_nodes, uh_nodes):
@@ -289,24 +273,16 @@ def build_partition_cache(cc_nodes, ch_nodes, uc_nodes, uh_nodes):
     return cache
 
 
-def collect_family_taxon_map(filename):
+def merge_family_taxon_maps(maps):
     """
-    Scan a component HDF5 file and return a {tax_id_str: [accession, ...]} dict.
-    Used in the post-processing step to build the root's Lookup/ByTaxon.
+    The root's Lookup/ByTaxon, {tax_id: [accession, ...]}, from the maps of the partitions
+    ({"cc.0": {tax_id: [accession, ...]}, ...}): a family in several files is listed once.
     """
-    mapping = {}
-    with h5py.File(filename, "r") as f:
-        if GROUP_FAMILIES not in f:
-            return mapping
-        for acc in families_iterator(f[GROUP_FAMILIES], GROUP_FAMILIES):
-            path = accession_bin(acc)
-            entry = f.get(f"{path}/{acc}")
-            if entry is not None:
-                clades = entry.attrs.get("clades")
-                if clades is not None:
-                    for clade_id in clades:
-                        mapping.setdefault(str(int(clade_id)), []).append(acc)
-    return mapping
+    merged = {}
+    for key in sorted(maps, key=partition_sort_key):
+        for tax_id, accessions in maps[key].items():
+            merged.setdefault(tax_id, {}).update(dict.fromkeys(accessions))
+    return {tax_id: list(accessions) for tax_id, accessions in merged.items()}
 
 
 def precompute_family_partitions(session, cc_nodes, ch_nodes, uc_nodes, uh_nodes,
@@ -508,30 +484,17 @@ def imported_families(args, component_type, nodes, tax_lookup):
                 yield family
 
 
-def move_into_famdb_dir(out_str):
-    """
-    Move the export's files, written as <out_str>.*.h5, into the directory
-    <out_str> (absolute or relative to the working directory) and return it.
-    """
-    famdb_dir = out_str
-    src_dir = os.path.dirname(out_str) or "."
-    prefix = os.path.basename(out_str) + "."
-    os.makedirs(famdb_dir, exist_ok=True)
-    for file in os.listdir(src_dir):
-        if file.startswith(prefix) and file.endswith(".h5"):
-            shutil.move(os.path.join(src_dir, file), os.path.join(famdb_dir, file))
-    return famdb_dir
-
-
 def build_component_from_pickles(
     args, component_type, partition_num, chunk_files,
-    out_str, nodes, metadata, tax_lookup
+    out_str, nodes, root_taxon, tax_lookup
 ):
     """
     Stream through sorted pickle chunk files and write a single HDF5 leaf file.
 
     Also appends the --from-embl and --from-hmm families that belong here
-    (imported_families()).
+    (imported_families()). The file gets its final name later (install_partitions).
+    Its families' digests go in <out_str>-digests/, so that the next release can tell
+    which families changed.
     """
     curated_str, model_str = COMPONENT_FILE_PARTS[component_type]
     filename = f"{out_str}.{curated_str}.{model_str}.{partition_num}.h5"
@@ -556,14 +519,7 @@ def build_component_from_pickles(
     db_formats = defaultdict(int)   # {format of the database blobs: count}
 
     with FamDBLeaf(filename, "w", component_type=component_type, model_codec=codec) as outfile:
-        outfile.set_metadata(
-            part_key,
-            metadata[META_FILE_INFO],
-            metadata[META_DB_NAME],
-            metadata[META_DB_VERSION],
-            metadata[META_DB_DATE],
-            metadata[META_DB_COPYRIGHT],
-        )
+        outfile.set_partition(part_key, root_taxon)
 
         message = "Preparing To Add Family Data"
         log_timestamp = outfile.update_changelog(message)
@@ -578,6 +534,11 @@ def build_component_from_pickles(
         hmm_compressed_bytes = 0
         stored_model_bytes = 0
         batch = []
+        taxon_map = defaultdict(list)          # {tax_id: [accession, ...]}
+
+        def note_taxa(family):
+            for clade_id in family.clades or []:
+                taxon_map[str(int(clade_id))].append(family.accession)
 
         def write_batch():
             nonlocal t_codec, t_hdf5_write, count, stored_model_bytes
@@ -600,6 +561,7 @@ def build_component_from_pickles(
                 # field: that would store their repr)
                 outfile.add_family(family, model_blob=blob or None)
                 t_hdf5_write += time.perf_counter() - _hw
+                note_taxa(family)
                 count += 1
             batch.clear()
 
@@ -634,12 +596,18 @@ def build_component_from_pickles(
         # --from-embl / --from-hmm families (e.g. Supplemental.embl)
         for family in imported_families(args, component_type, nodes, tax_lookup):
             outfile.add_family(family)
+            note_taxa(family)
             count += 1
 
         delta = str(datetime.timedelta(seconds=int(time.perf_counter() - start)))
         outfile._verify_change(log_timestamp, message)
         outfile.update_changelog(f"Added {count} Families In {delta}", verified=True)
         outfile.finalize()
+        digest_dir = f"{out_str}-digests"
+        os.makedirs(digest_dir, exist_ok=True)
+        with gzip.open(os.path.join(digest_dir, f"{part_key}.tsv.gz"), "wt") as handle:
+            for accession in sorted(outfile.digests):
+                handle.write(f"{accession}\t{outfile.digests[accession]}\n")
 
     total_elapsed = time.perf_counter() - start
     delta = str(datetime.timedelta(seconds=int(total_elapsed)))
@@ -674,6 +642,8 @@ def build_component_from_pickles(
                     ", ".join(f"{n} {f}" for f, n in sorted(db_formats.items())) or "none",
                     t_codec)
     return {
+        "filename": filename,
+        "taxon_map": {tax_id: sorted(accs) for tax_id, accs in taxon_map.items()},
         "codec": codec,
         "codec_time": t_codec,
         "db_model_formats": dict(db_formats),
@@ -696,16 +666,15 @@ def file_check(infile):
         return False
 
 
-def run_export_root(args, out_str, tax_db, metadata, conf):
+def run_export_root(args, out_str, tax_db, metadata, shared_text):
     """Create the root file with full taxonomy and RepeatPeps (no families)."""
     LOGGER.info("Exporting root file")
     root_path = f"{out_str}.0.h5"
     with FamDBRoot(root_path, "w") as root:
         root.write_full_taxonomy(tax_db)
         root.write_repeatpeps(args.repeat_peps)
+        root.write_shared_text(shared_text)
         root.set_metadata(
-            "0",
-            metadata[META_FILE_INFO],
             metadata[META_DB_NAME],
             metadata[META_DB_VERSION],
             metadata[META_DB_DATE],
@@ -846,20 +815,18 @@ def main():
                 f"Partition file not found: {path} -- "
                 f"skipping {label} component."
             )
-            return None, None, None
+            return None, None
         with open(path, "r") as fh:
             data = json.load(fh)
         F = data["F"]
         F_meta = data[META_META]
         if F_meta[META_DB_VERSION] != db_version or F_meta[META_DB_DATE] != db_date:
-            LOGGER.error(
-                f"Partition file {path} does not match current database version "
-                f"(file: {F_meta[META_DB_VERSION]} / {F_meta[META_DB_DATE]}, "
-                f"db: {db_version} / {db_date}). "
-                f"Re-run partition_dfam.py before export."
+            LOGGER.info(
+                f"Using the partition plan {path} made for Dfam {F_meta[META_DB_VERSION]} "
+                f"({F_meta[META_DB_DATE]}); this is Dfam {db_version} ({db_date})"
             )
-            sys.exit(1)
-        return F, F_meta, {int(k): v["nodes"] for k, v in F.items()}
+        return ({int(k): v["T_root"] for k, v in F.items()},
+                {int(k): v["nodes"] for k, v in F.items()})
 
     # Determine which components are active.
     # --root-only or --components not given with no value -> no components.
@@ -878,11 +845,12 @@ def main():
             ", ".join(sorted(active_components)) if active_components else "(none -- root only)",
         )
 
-    _no = (None, None, None)  # sentinel for skipped component load
-    cc_F, cc_meta, cc_nodes = load_F("curated_consensus")   if COMPONENT_CC in active_components else _no
-    ch_F, ch_meta, ch_nodes = load_F("curated_hmm")         if COMPONENT_CH in active_components else _no
-    uc_F, uc_meta, uc_nodes = load_F("uncurated_consensus") if COMPONENT_UC in active_components else _no
-    uh_F, uh_meta, uh_nodes = load_F("uncurated_hmm")       if COMPONENT_UH in active_components else _no
+    _no = (None, None)  # sentinel for skipped component load
+    cc_F, cc_nodes = load_F("curated_consensus")   if COMPONENT_CC in active_components else _no
+    ch_F, ch_nodes = load_F("curated_hmm")         if COMPONENT_CH in active_components else _no
+    uc_F, uc_nodes = load_F("uncurated_consensus") if COMPONENT_UC in active_components else _no
+    uh_F, uh_nodes = load_F("uncurated_hmm")       if COMPONENT_UH in active_components else _no
+    root_taxa = {COMPONENT_CC: cc_F, COMPONENT_CH: ch_F, COMPONENT_UC: uc_F, COMPONENT_UH: uh_F}
 
     if active_components and not any([cc_F, ch_F, uc_F, uh_F]):
         LOGGER.error(
@@ -890,6 +858,13 @@ def main():
             "Run partition_dfam.py first."
         )
         exit(1)
+
+    added = complete_partition_plan(session, {
+        COMPONENT_CC: cc_nodes, COMPONENT_CH: ch_nodes,
+        COMPONENT_UC: uc_nodes, COMPONENT_UH: uh_nodes,
+    })
+    if added:
+        LOGGER.info("Taxa added to the partition plan: %s", ", ".join(map(str, sorted(added))))
 
     # Collect all relevant taxonomy nodes from all four partition files
     relevant_nodes = []
@@ -904,18 +879,6 @@ def main():
     else:
         tax_db, tax_lookup = load_taxonomy_from_dump(args.from_tax_dump, relevant_nodes)
 
-    # Build unified file map for all component files
-    file_map = build_component_file_map(
-        out_str,
-        cc_F or {},
-        ch_F or {},
-        uc_F or {},
-        uh_F or {},
-        tax_db,
-    )
-    F_meta = cc_meta or ch_meta or uc_meta or uh_meta
-    file_info = {META_META: F_meta, META_FILE_MAP: file_map}
-
     meta_database = "Dfam"
     description = DESCRIPTION
     if args.min_init:
@@ -924,7 +887,6 @@ def main():
         description = "A minimal library composed of sequencing artifacts only."
 
     metadata = {
-        META_FILE_INFO: file_info,
         META_DB_NAME: meta_database,
         META_DB_VERSION: db_version,
         META_DB_DATE: db_date,
@@ -933,7 +895,7 @@ def main():
     }
 
     # --- Export root file (no families) ---
-    run_export_root(args, out_str, tax_db, metadata, conf)
+    run_export_root(args, out_str, tax_db, metadata, load_shared_text(session))
 
     if args.min_init:
         elapsed = time.perf_counter() - _main_start
@@ -1088,7 +1050,7 @@ def main():
     if not all_complete:
         LOGGER.error("Chunk worker errors encountered. HDF5 assembly skipped.")
         LOGGER.info("Temp files left for inspection: %s", tmp_dir)
-        return
+        sys.exit(1)
 
     # --- Phase 3: Assemble HDF5 files from pickle chunks (parallel) ---
     LOGGER.info("Assembling HDF5 component files from pickle chunks")
@@ -1110,23 +1072,25 @@ def main():
                 continue
             nodes_dict = nodes_by_comp[comp]
             nodes_for_part = nodes_dict.get(part_num, []) if nodes_dict else []
-            assembly_jobs.append((comp, part_num, chunks, nodes_for_part))
+            assembly_jobs.append((comp, part_num, chunks, nodes_for_part, root_taxa[comp][part_num]))
 
     all_assembly_complete = True
     assembly_executor = ProcessPoolExecutor(max_workers=args.workers)
     assembly_futures = {}
     phase3_start = time.perf_counter()
-    families_total_p3 = sum(len(family_partitions[comp][part_num]) for comp, part_num, _, _ in assembly_jobs)
+    families_total_p3 = sum(len(family_partitions[comp][part_num]) for comp, part_num, *_ in assembly_jobs)
     families_done_p3 = 0
     jobs_total_p3 = len(assembly_jobs)
     jobs_done_p3 = 0
     component_assembly_stats = defaultdict(list)
+    taxon_maps = {}         # {"uh.5": {tax_id: [accession, ...]}}
+    partition_files = []
     try:
-        for comp, part_num, chunks, nodes_for_part in assembly_jobs:
+        for comp, part_num, chunks, nodes_for_part, root_taxon in assembly_jobs:
             future = assembly_executor.submit(
                 build_component_from_pickles,
                 args, comp, part_num, chunks,
-                out_str, nodes_for_part, metadata, tax_lookup,
+                out_str, nodes_for_part, root_taxon, tax_lookup,
             )
             assembly_futures[future] = (comp, part_num, len(family_partitions[comp][part_num]))
 
@@ -1137,8 +1101,9 @@ def main():
                 stats = future.result()
                 families_done_p3 += n_fam
                 jobs_done_p3 += 1
-                if stats:
-                    component_assembly_stats[comp].append(stats)
+                taxon_maps[f"{comp}.{part_num}"] = stats.pop("taxon_map")
+                partition_files.append(stats["filename"])
+                component_assembly_stats[comp].append(stats)
                 p3_elapsed = time.perf_counter() - phase3_start
                 avg_ms = p3_elapsed / families_done_p3 * 1000 if families_done_p3 else 0
                 rem_fam = families_total_p3 - families_done_p3
@@ -1194,7 +1159,7 @@ def main():
     if not all_assembly_complete:
         LOGGER.error("Assembly errors encountered. Post-processing skipped.")
         LOGGER.info("Pickle chunks left for inspection: %s", tmp_dir)
-        return
+        sys.exit(1)
 
     # Clean up temp directory
     try:
@@ -1206,25 +1171,6 @@ def main():
     # --- Post-processing: write Lookup/ByTaxon and PartitionCache to root ---
     LOGGER.info("Post-processing: building Lookup/ByTaxon and PartitionCache")
 
-    # Build the list of component files that were actually created
-    component_files = []
-    for comp in COMPONENT_TYPES:
-        curated_str, model_str = COMPONENT_FILE_PARTS[comp]
-        for part_num in sorted(family_partitions[comp].keys()):
-            component_files.append((comp, part_num))
-
-    family_taxon_map = {}
-    for comp, part_num in component_files:
-        curated_str, model_str = COMPONENT_FILE_PARTS[comp]
-        filename = f"{out_str}.{curated_str}.{model_str}.{part_num}.h5"
-        if os.path.exists(filename):
-            LOGGER.info(f"Scanning {filename} for family-taxon map")
-            for tax_id_str, accessions in collect_family_taxon_map(filename).items():
-                for acc in accessions:
-                    family_taxon_map.setdefault(tax_id_str, [])
-                    if acc not in family_taxon_map[tax_id_str]:
-                        family_taxon_map[tax_id_str].append(acc)
-
     # Build PartitionCache from each component's node dicts
     partition_cache = build_partition_cache(
         {int(k): v for k, v in cc_nodes.items()} if cc_nodes else {},
@@ -1233,17 +1179,26 @@ def main():
         {int(k): v for k, v in uh_nodes.items()} if uh_nodes else {},
     )
 
-    with FamDBRoot(f"{out_str}.0.h5", "r+") as root:
-        root.write_lookup_bytaxon(family_taxon_map)
+    # --- Put the files in the output directory and list them in the root ---
+    # Nothing writes to a partition file after this: the root holds their md5s
+    famdb_dir = out_str
+    LOGGER.info("Installing %d partition files in %s", len(partition_files), famdb_dir)
+    os.makedirs(famdb_dir, exist_ok=True)
+    taxon_names = {t: _taxon_scientific_name(tax_db, t)
+                   for taxa in root_taxa.values() if taxa for t in taxa.values()}
+    records = install_partitions(partition_files, famdb_dir, taxon_names, db_version)
+    root_path = os.path.join(famdb_dir, f"{os.path.basename(out_str)}.0.h5")
+    shutil.move(f"{out_str}.0.h5", root_path)
+    with FamDBRoot(root_path, "r+") as root:
+        root.write_lookup_bytaxon(merge_family_taxon_maps(taxon_maps))
         root.write_partition_cache(partition_cache)
-
-    # --- Move all files to output directory ---
-    LOGGER.info(f"Moving files to {out_str}")
-    famdb_dir = move_into_famdb_dir(out_str)
+        root.write_partitions(records)
+    for key, record in records.items():
+        LOGGER.info("%s: %s, content id %s", key, record["filename"], record["content_id"])
 
     # --- Build pruned tree ---
     LOGGER.info(f"Building pruned tree in {famdb_dir}")
-    new_famdb = FamDB(famdb_dir, "r+")
+    new_famdb = FamDB(famdb_dir, "r+", writable=())
     new_famdb.build_pruned_tree()
 
     new_famdb.print_info(history=True)

@@ -85,6 +85,35 @@ def load_taxonomy_from_db(session, relevant_nodes):
     return nodes, lookup
 
 
+def class_reference(class_id, class_db):
+    """
+    How a family refers to its class (Family.classification_id). From Dfam 5.1 a class's
+    database id is its number in the Dfam classification ontology, and the root is 0.
+    """
+    return ("DFC:%07d" if 0 in class_db else "class:%d") % class_id
+
+
+def load_shared_text(session):
+    """The text that families refer to by id, for the root file (famdb_partitions.SharedText)."""
+    class_db = load_classification(session)
+    return {
+        "classes": {
+            class_reference(class_id, class_db): [c.full_name(), c.type_name, c.subtype_name]
+            for class_id, c in class_db.items()
+        },
+        "contributors": {
+            str(row.id): row.full_name
+            for row in session.execute(select(dfam.Contributor.id, dfam.Contributor.full_name))
+        },
+        "citations": {
+            row.doi: {"title": row.title, "authors": row.authors, "journal": row.journal}
+            for row in session.execute(select(
+                dfam.Citation.doi, dfam.Citation.title, dfam.Citation.authors,
+                dfam.Citation.journal))
+        },
+    }
+
+
 def load_taxonomy_from_dump(dump_dir, relevant_nodes):
     """
     Loads all taxonomy nodes and names from a dump of the NCBI
@@ -251,6 +280,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             dfam.t_family_clade.c.family_id,
             dfam.t_family_clade.c.dfam_taxdb_tax_id,
         ).where(dfam.t_family_clade.c.family_id.in_(ids))
+        .order_by(dfam.t_family_clade.c.family_id, dfam.t_family_clade.c.dfam_taxdb_tax_id)
     ):
         clades_map[row.family_id].append(row.dfam_taxdb_tax_id)
     _acc("q_clades", _ts)
@@ -263,6 +293,8 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             dfam.t_family_has_search_stage.c.family_id,
             dfam.t_family_has_search_stage.c.repeatmasker_stage_id,
         ).where(dfam.t_family_has_search_stage.c.family_id.in_(ids))
+        .order_by(dfam.t_family_has_search_stage.c.family_id,
+                  dfam.t_family_has_search_stage.c.repeatmasker_stage_id)
     ):
         search_stages_map[row.family_id].append(row.repeatmasker_stage_id)
     _acc("q_search_stages", _ts)
@@ -277,6 +309,9 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             dfam.FamilyHasBufferStage.start_pos,
             dfam.FamilyHasBufferStage.end_pos,
         ).where(dfam.FamilyHasBufferStage.family_id.in_(ids))
+        .order_by(dfam.FamilyHasBufferStage.family_id,
+                  dfam.FamilyHasBufferStage.repeatmasker_stage_id,
+                  dfam.FamilyHasBufferStage.start_pos, dfam.FamilyHasBufferStage.end_pos)
     ):
         buffer_stages_map[row.family_id].append(
             (row.repeatmasker_stage_id, row.start_pos, row.end_pos)
@@ -302,6 +337,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             .where(dfam.FamilyAssemblyData.family_id.in_(ids))
             .where(dfam.Assembly.id == dfam.FamilyAssemblyData.assembly_id)
             .where(dfam.FamilyAssemblyData.assembly_id.in_(current_ids))
+            .order_by(dfam.FamilyAssemblyData.family_id, dfam.Assembly.dfam_taxdb_tax_id)
         ):
             assembly_map[row.family_id].append(
                 (
@@ -329,6 +365,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
         family_for_feature = {}
         for row in session.execute(
             select(dfam.FamilyFeature).where(dfam.FamilyFeature.family_id.in_(ids))
+            .order_by(dfam.FamilyFeature.id)
         ).scalars():
             feature_rows_by_id[row.id] = row
             family_for_feature[row.id] = row.family_id
@@ -338,7 +375,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
             for row in session.execute(
                 select(dfam.FeatureAttribute).where(
                     dfam.FeatureAttribute.family_feature_id.in_(feature_rows_by_id)
-                )
+                ).order_by(dfam.FeatureAttribute.family_feature_id, dfam.FeatureAttribute.attribute)
             ).scalars():
                 attr_map[row.family_feature_id].append(row)
 
@@ -362,6 +399,7 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
     _ts = _t0()
     for row in session.execute(
         select(dfam.CodingSequence).where(dfam.CodingSequence.family_id.in_(ids))
+        .order_by(dfam.CodingSequence.id)
     ).scalars():
         cds_map[row.family_id].append(cds_record(row))
     _acc("q_cds", _ts)
@@ -372,7 +410,8 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
     for row in session.execute(
         select(dfam.FamilyDatabaseAlias).where(
             dfam.FamilyDatabaseAlias.family_id.in_(ids)
-        )
+        ).order_by(dfam.FamilyDatabaseAlias.family_id, dfam.FamilyDatabaseAlias.db_id,
+                   dfam.FamilyDatabaseAlias.db_link)
     ).scalars():
         alias_map[row.family_id].append(f"{row.db_id}: {row.db_link}")
     _acc("q_aliases", _ts)
@@ -380,27 +419,32 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
     # authors: {family_id: "Name; Name"}, in the same format as
     # Lib/DfamAttribution.get_family_author_string
     author_names = defaultdict(list)
+    author_ids = defaultdict(list)
     _ts = _t0()
     for row in session.execute(
-        select(dfam.FamilyAttribution.family_id, dfam.Contributor.full_name)
+        select(dfam.FamilyAttribution.family_id, dfam.Contributor.id, dfam.Contributor.full_name)
         .join(
             dfam.Contributor,
             dfam.Contributor.id == dfam.FamilyAttribution.contributor_id,
         )
         .where(dfam.FamilyAttribution.family_id.in_(ids))
         .where(dfam.FamilyAttribution.attribution_type == "author")
-        .order_by(dfam.FamilyAttribution.family_id, dfam.FamilyAttribution.sort_order)
+        .order_by(dfam.FamilyAttribution.family_id, dfam.FamilyAttribution.sort_order,
+                  dfam.Contributor.id)
     ):
         author_names[row.family_id].append(row.full_name)
+        author_ids[row.family_id].append(str(row.id))
     author_map = {fid: "; ".join(names) for fid, names in author_names.items()}
     _acc("q_authors", _ts)
 
     # citations: {family_id: [citation_dict, ...]}
     citation_map = defaultdict(list)
+    citation_ids = defaultdict(list)
     _ts = _t0()
     for row in session.execute(
         select(
             dfam.FamilyHasCitation.family_id,
+            dfam.Citation.doi,
             dfam.Citation.title,
             dfam.Citation.authors,
             dfam.Citation.journal,
@@ -408,7 +452,10 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
         )
         .where(dfam.FamilyHasCitation.family_id.in_(ids))
         .where(dfam.Citation.doi == dfam.FamilyHasCitation.citation_doi)
+        .order_by(dfam.FamilyHasCitation.family_id, dfam.FamilyHasCitation.order_added,
+                  dfam.Citation.doi)
     ):
+        citation_ids[row.family_id].append([row.doi, row.order_added])
         citation_map[row.family_id].append(
             {
                 "title": row.title,
@@ -451,7 +498,9 @@ def _fetch_batch_data(session, records, is_hmm, timing_stats=None,
         "cds": cds_map,
         "aliases": alias_map,
         "authors": author_map,
+        "author_ids": author_ids,
         "citations": citation_map,
+        "citation_ids": citation_ids,
         "hmm": hmm_map,
         "seq_count": seq_count_map,
     }
@@ -478,6 +527,8 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     # RECOMMENDED FIELDS
     family.description = record.description
     family.author = bd["authors"].get(record.id)
+    if bd.get("author_ids", {}).get(record.id):
+        family.author_ids = ";".join(bd["author_ids"][record.id])
     family.date_created = record.date_created
     family.date_modified = record.date_modified
     family.refineable = record.refineable
@@ -489,6 +540,7 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
         family.classification = cls.full_name()
         family.repeat_type = cls.type_name
         family.repeat_subtype = cls.subtype_name
+        family.classification_id = class_reference(record.classification_id, class_db)
 
     # clades
     family.clades = bd["clades"].get(record.id, [])
@@ -543,6 +595,8 @@ def _build_family(record, bd, class_db, is_hmm, defer_model_decompress=False):
     citation_values = bd["citations"].get(record.id)
     if citation_values:
         family.citations = json.dumps(citation_values)
+        if bd.get("citation_ids", {}).get(record.id):
+            family.citation_ids = json.dumps(bd["citation_ids"][record.id])
 
     # MODEL DATA + METADATA - HMM component only
     if is_hmm:

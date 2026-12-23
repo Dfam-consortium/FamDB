@@ -2,7 +2,7 @@ import unittest
 import os
 import shutil
 import logging
-from .doubles import init_single_file, make_family
+from .doubles import init_root_file, make_family
 from famdb_classes import FamDB
 from famdb_globals import FAMDB_VERSION, TEST_DIR, DESCRIPTION
 
@@ -21,7 +21,7 @@ class TestExports(unittest.TestCase):
         logging.disable(logging.NOTSET)
 
     def test_export(self):
-        init_single_file(0, self.db_dir)
+        init_root_file(self.db_dir)
         famdb = FamDB(self.file_dir, "r")
         self.assertEqual(
             famdb.get_metadata(),
@@ -33,13 +33,11 @@ class TestExports(unittest.TestCase):
                 "db_version": "V1",
                 "famdb_version": FAMDB_VERSION,
                 "created": "<creation date>",
-                "partition_name": "Root Node",
-                "partition_detail": "",
             },
         )
 
     def test_add_family(self):
-        init_single_file(0, self.db_dir)
+        init_root_file(self.db_dir)
         famdb = FamDB(self.file_dir, "r+")
         fam = make_family("TEST0001", [1], "ACGT", "<model1>")
         famdb.files[0].add_family(fam)
@@ -47,7 +45,7 @@ class TestExports(unittest.TestCase):
         self.assertEqual(get_fam.accession, "TEST0001")
 
     def test_add_family_duplicate(self):
-        init_single_file(0, self.db_dir)
+        init_root_file(self.db_dir)
         famdb = FamDB(self.file_dir, "r+")
         fam = make_family("TEST0001", [1], "ACGT", "<model1>")
         famdb.files[0].add_family(fam)
@@ -64,27 +62,14 @@ class TestExports(unittest.TestCase):
         self.assertRaises(Exception, famdb.files[0].add_family, fam_dup_no_name)
 
     def test_missing_root_file(self):
-        init_single_file(1, self.db_dir)
+        init_root_file(self.db_dir)
+        os.rename(f"{self.db_dir}.0.h5", f"{self.file_dir}/curated.consensus.0-01234567.h5")
         with self.assertRaises(SystemExit):
             famdb = FamDB(self.file_dir, "r")
 
     def test_multiple_roots(self):
-        init_single_file(0, self.db_dir)
-        init_single_file(0, f"{self.file_dir}/bad")
-        with self.assertRaises(SystemExit):
-            famdb = FamDB(self.file_dir, "r")
-
-    def test_multiple_exports(self):
-        # In v3, component files from a different prefix are silently ignored
-        # (they don't match the root's prefix and are skipped by the scanner).
-        init_single_file(0, self.db_dir)
-        init_single_file(1, f"{self.db_dir}-bad")
-        famdb = FamDB(self.file_dir, "r")
-        self.assertIsNotNone(famdb)
-
-    def test_different_ids(self):
-        init_single_file(0, self.db_dir)
-        init_single_file(1, self.db_dir, change_id=True)
+        init_root_file(self.db_dir)
+        init_root_file(f"{self.file_dir}/bad")
         with self.assertRaises(SystemExit):
             famdb = FamDB(self.file_dir, "r")
 

@@ -34,9 +34,10 @@ def accession_bin(acc):
     return path
 
 
-def get_family(entry, decode=True):
+def get_family(entry, decode=True, shared=None):
     """Builds a Family from db data. decode=False leaves a stored model undecoded:
-    family.model stays None and finish_model(family) decodes it later."""
+    family.model stays None and finish_model(family) decodes it later. shared: the root
+    file's SharedText, for the family's class, authors and citations."""
     if not entry:
         return None
 
@@ -80,6 +81,8 @@ def get_family(entry, decode=True):
         else:
             set_pending_model(family, (compressed, codec))
 
+    if shared is not None:
+        shared.resolve(family)
     return family
 
 
@@ -184,15 +187,21 @@ def filter_defined_search_stages(family):
     return True
 
 
-def filter_repeat_type(family, rtype):
+def filter_repeat_type(family, rtype, shared=None):
     """
     Returns True if the family's RepeatMasker Type plus SubType
-    (e.g. "DNA/CMC-EnSpm") starts with 'rtype'.
+    (e.g. "DNA/CMC-EnSpm") starts with 'rtype'. shared: the root file's SharedText.
     """
-    if family.attrs.get("repeat_type"):
-        full_type = family.attrs["repeat_type"]
-        if family.attrs.get("repeat_subtype"):
-            full_type = full_type + "/" + family.attrs["repeat_subtype"]
+    class_id = family.attrs.get("classification_id")
+    if class_id and shared is not None:
+        _path, repeat_type, repeat_subtype = shared.class_of(class_id)
+    else:
+        repeat_type = family.attrs.get("repeat_type")
+        repeat_subtype = family.attrs.get("repeat_subtype")
+    if repeat_type:
+        full_type = repeat_type
+        if repeat_subtype:
+            full_type = full_type + "/" + repeat_subtype
 
         if full_type.lower().startswith(rtype):
             return True

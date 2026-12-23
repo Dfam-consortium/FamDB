@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """
-download_dfam.py - Interactive downloader for FamDB component files from Dfam.
+download_dfam.py - Downloader for FamDB files from Dfam.
 
-Fetches the available release from the Dfam server, lets you choose which
-components and partitions to download, validates MD5 checksums, and
-decompresses the files into Libraries/famdb/ (or a user-specified directory).
+Gets the release's root file, which lists the release's partition files, lets you choose
+which components and partitions to download, checks MD5 checksums, and decompresses the
+files into Libraries/famdb/ (or a user-specified directory).
 
-Recoverable: already-decompressed files are skipped; partially-downloaded
-.gz files are re-verified before re-downloading.
+A partition file that did not change since an earlier release keeps its name (the name ends
+in an id of its contents), so a file that is already there is not downloaded again. After
+the download, partition files that the new release does not use can be removed.
 
-Usage: download_dfam.py [-h] [-o OUTPUT_DIR] [-u URL] [--dry-run]
+  --update   no questions: bring the installed partitions up to the current release
+
+Recoverable: files already decompressed are skipped; partially-downloaded .gz files are
+re-verified before re-downloading. The new root file is put in place last, so an
+interrupted update leaves the old release working.
+
+Usage: download_dfam.py [-h] [-o OUTPUT_DIR] [-u URL] [--update] [--dry-run]
 """
 
 import argparse
@@ -18,12 +25,17 @@ import gzip
 import hashlib
 import os
 import re
-import shutil
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from collections import defaultdict
 from html.parser import HTMLParser
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import h5py
+from famdb_globals import COMPONENT_FILE_PARTS, FAMDB_ROOT_FILE_RE, FAMDB_V3_COMPONENT_FILE_RE
+from famdb_partitions import ATTR_MODIFIED, DATA_PARTITIONS, partition_sort_key, read_json
 
 DEFAULT_URL = "https://www.dfam.org/releases/current/families/FamDB/"
 #DEFAULT_URL = "https://www.dfam.org/releases/Dfam_4.0/families/FamDB/"
@@ -48,22 +60,23 @@ def _resolve_output_dir(cli_arg):
     return os.path.abspath(default), "default"
 
 
-def _detect_existing_prefix(out_dir):
-    """Return the release prefix found in out_dir's .h5 files, or None."""
-    if not os.path.isdir(out_dir):
-        return None
-    for fname in sorted(os.listdir(out_dir)):
-        if ".h5" in fname:
-            m = re.match(r"^(dfam\w+?)\.", fname)
-            if m:
-                return m.group(1)
-    return None
+def find_root_file(out_dir):
+    """The root file installed in out_dir, or None."""
+    names = os.listdir(out_dir) if os.path.isdir(out_dir) else []
+    roots = [n for n in sorted(names)
+             if FAMDB_ROOT_FILE_RE.match(n) and not FAMDB_V3_COMPONENT_FILE_RE.match(n)]
+    return os.path.join(out_dir, roots[0]) if roots else None
+
+
+def read_partitions(root_path):
+    """A root file's partition list, {"uh.5": record}: {} for a format 3 file, which has none."""
+    with h5py.File(root_path, "r") as root:
+        return read_json(root, DATA_PARTITIONS, {})
 
 
 # Component display order and friendly names
-COMPONENT_ORDER = ["root", "curated.consensus", "curated.hmm", "uncurated.consensus", "uncurated.hmm"]
+COMPONENT_ORDER = ["curated.consensus", "curated.hmm", "uncurated.consensus", "uncurated.hmm"]
 COMPONENT_LABELS = {
-    "root":                 "Root (taxonomy index)",
     "curated.consensus":    "Curated consensus sequences",
     "curated.hmm":          "Curated profile HMMs",
     "uncurated.consensus":  "Uncurated consensus sequences",
@@ -118,41 +131,23 @@ def fetch_release_tag(release_root_url):
     raise RuntimeError(f"No RELEASE_DFAM tag found at {release_root_url}")
 
 
-def fetch_file_listing(base_url):
-    """Return list of .h5.gz and .h5.gz.md5 filenames from the directory listing."""
-    html = _fetch_html(base_url)
+def fetch_root_name(base_url):
+    """The name of the root file (dfam51.0.h5.gz) in the release's directory listing."""
     parser = _LinkParser()
-    parser.feed(html)
-    return [f for f in parser.links if ".h5.gz" in f]
+    parser.feed(_fetch_html(base_url))
+    names = [f for f in parser.links if re.match(r"^\w+\.0\.h5\.gz$", f)]
+    if len(names) != 1:
+        raise RuntimeError(f"Expected one FamDB root file (*.0.h5.gz) at {base_url}, found {len(names)}")
+    return names[0]
 
 
-def parse_components(files):
-    """
-    Parse filenames into {component: [partition, ...]} and detect the release prefix.
-
-    File patterns:
-        {prefix}.{partition}.h5.gz              -- root
-        {prefix}.{component}.{partition}.h5.gz  -- named component
-    """
-    gz_files = [f for f in files if f.endswith(".h5.gz")]
-    root_pat = re.compile(r"^(dfam\w+?)\.(\d+)\.h5\.gz$")
-    comp_pat = re.compile(r"^(dfam\w+?)\.((?:(?:un)?curated)\.(?:consensus|hmm))\.(\d+)\.h5\.gz$")
-
-    prefix = None
-    components = defaultdict(set)
-
-    for f in gz_files:
-        m = comp_pat.match(f)
-        if m:
-            prefix = m.group(1)
-            components[m.group(2)].add(int(m.group(3)))
-            continue
-        m = root_pat.match(f)
-        if m:
-            prefix = m.group(1)
-            components["root"].add(int(m.group(2)))
-
-    return prefix, {k: sorted(v) for k, v in components.items()}
+def by_component(partitions):
+    """{"curated.hmm": {number: record}} from a root file's partition list."""
+    components = defaultdict(dict)
+    for key in sorted(partitions, key=partition_sort_key):
+        component, number = key.split(".")
+        components[".".join(COMPONENT_FILE_PARTS[component])][int(number)] = partitions[key]
+    return dict(components)
 
 
 def _parse_range_selection(text, available_set):
@@ -192,26 +187,18 @@ def _prompt_components(components, sizes=None, release=None):
 
     print("\nAvailable components:")
     for i, comp in enumerate(ordered, 1):
-        parts = components[comp]
+        parts = list(components[comp])
         label = COMPONENT_LABELS.get(comp, comp)
         n = len(parts)
         part_range = f"partition {parts[0]}" if n == 1 else f"partitions 0-{parts[-1]} ({n} total)"
-        hint = _size_hint(sizes.get(comp) if sizes else None, n)
-        req = " [required]" if comp == "root" else " [optional]"
-        print(f"  {i:2}. {label}{req}")
+        hint = _size_hint(sizes.get(comp) if sizes else None)
+        print(f"  {i:2}. {label}")
         print(f"        [{comp}] -- {part_range}{hint}")
 
     if sizes:
-        total = 0
-        for comp, parts in components.items():
-            entry = sizes.get(comp)
-            if entry:
-                first, last = entry
-                avg = first if last is None else (first + last) / 2
-                total += avg * len(parts)
-        if total:
-            label = f"Dfam {release}" if release else "complete"
-            print(f"\n  Complete {label} download would be ~{_fmt_size(total)} compressed.")
+        label = f"Dfam {release}" if release else "complete"
+        print(f"\n  Complete {label} download would be ~{_fmt_size(sum(sum(v) for v in sizes.values()))} "
+              "compressed.")
 
     print("\nEnter numbers to download (e.g. '1,3' or 'all'):")
     print("  (Components with multiple partitions will prompt for partition selection.)")
@@ -232,17 +219,20 @@ def _prompt_components(components, sizes=None, release=None):
         print("Invalid selection, try again.")
 
 
-def _prompt_partitions(comp, available, size_entry=None):
+def _prompt_partitions(comp, records, sizes=None):
     """Interactive partition selection for a single component."""
     label = COMPONENT_LABELS.get(comp, comp)
+    available = list(records)
     n = len(available)
-    hint = _size_hint(size_entry, n)
+    hint = _size_hint(sizes)
 
     if n == 1:
         print(f"\n  {label}: only 1 partition ({available[0]}), selecting it.")
         return available
 
     print(f"\n  {label} has {n} partitions (0-{available[-1]}).{hint}")
+    for number, record in records.items():
+        print(f"    {number:3d}  {record['T_root_name']}")
     print("  Enter partitions to download: 'all', '0', '0-5', '0,2,5-10', etc.")
     avail_set = set(available)
     while True:
@@ -311,39 +301,28 @@ def _fmt_size(n):
     return f"{n / 1024:.0f} KB"
 
 
-def fetch_component_sizes(base_url, prefix, components):
+def fetch_component_sizes(base_url, components):
     """
-    Return {comp: (first_size, last_size)} using HEAD requests.
-    For single-partition components last_size is None.
-    Missing entries mean all requests failed.
+    {component: [compressed size of each partition]} using HEAD requests; a component
+    whose sizes are not all known is left out.
     """
-    print("Fetching partition size estimates...", flush=True)
+    print("Fetching partition sizes...", flush=True)
     sizes = {}
-    for comp, parts in components.items():
-        def _gz(p, _comp=comp):
-            return (f"{prefix}.{p}.h5.gz" if _comp == "root"
-                    else f"{prefix}.{_comp}.{p}.h5.gz")
-        first = _head_size(base_url + _gz(parts[0]))
-        if first is None:
-            continue
-        last = _head_size(base_url + _gz(parts[-1])) if len(parts) > 1 else None
-        sizes[comp] = (first, last)
+    for comp, records in components.items():
+        found = [_head_size(base_url + r["filename"] + ".gz") for r in records.values()]
+        if None not in found:
+            sizes[comp] = found
     return sizes
 
 
-def _size_hint(entry, n_parts):
-    """Format a size hint string from a (first_sz, last_sz) entry."""
-    if not entry:
+def _size_hint(sizes):
+    """Format a size hint string from a list of partition sizes."""
+    if not sizes:
         return ""
-    first, last = entry
-    if n_parts == 1:
-        return f"  ({_fmt_size(first)})"
-    if last is None:
-        return f"  (~{_fmt_size(first)} compressed per partition)"
-    lo, hi = min(first, last), max(first, last)
-    if lo == hi:
-        return f"  (~{_fmt_size(lo)} compressed per partition)"
-    return f"  ({_fmt_size(lo)} to {_fmt_size(hi)} compressed per partition)"
+    if len(sizes) == 1:
+        return f"  ({_fmt_size(sizes[0])} compressed)"
+    return (f"  ({_fmt_size(sum(sizes))} compressed; {_fmt_size(min(sizes))} to "
+            f"{_fmt_size(max(sizes))} per partition)")
 
 
 def _read_md5_file(path):
@@ -352,16 +331,12 @@ def _read_md5_file(path):
         return f.read().split()[0].lower()
 
 
-def process_one(base_url, out_dir, prefix, component, partition, dry_run=False):
+def process_one(base_url, out_dir, stem, md5=None, dry_run=False):
     """
-    Download, validate, and decompress one partition file.
+    Download, validate, and decompress one file, 'stem' (without .gz). md5: that of the
+    decompressed file, from the root file's list.
     Returns True on success (or already done), False on error.
     """
-    stem = (
-        f"{prefix}.{partition}.h5"
-        if component == "root"
-        else f"{prefix}.{component}.{partition}.h5"
-    )
     gz_name  = stem + ".gz"
     md5_name = gz_name + ".md5"
 
@@ -369,11 +344,9 @@ def process_one(base_url, out_dir, prefix, component, partition, dry_run=False):
     gz    = os.path.join(out_dir, gz_name)
     md5f  = os.path.join(out_dir, md5_name)
 
-    tag = f"{component}/partition-{partition}"
-
     # Already fully decompressed?
     if os.path.exists(final):
-        print(f"  {tag}: already present ({stem}), skipping.")
+        print(f"  {stem}: already present, skipping.")
         return True
 
     if dry_run:
@@ -425,8 +398,14 @@ def process_one(base_url, out_dir, prefix, component, partition, dry_run=False):
     print(f"    Decompressing {gz_name} ...", end=" ", flush=True)
     tmp_final = final + ".part"
     try:
+        digest = hashlib.md5()
         with gzip.open(gz, "rb") as f_in, open(tmp_final, "wb") as f_out:
-            shutil.copyfileobj(f_in, f_out)
+            for chunk in iter(lambda: f_in.read(1 << 20), b""):
+                digest.update(chunk)
+                f_out.write(chunk)
+        if md5 and digest.hexdigest() != md5:
+            os.remove(gz)
+            raise RuntimeError("it is not the file the release lists (MD5 mismatch)")
         os.replace(tmp_final, final)
         os.remove(gz)
         os.remove(md5f)
@@ -441,9 +420,42 @@ def process_one(base_url, out_dir, prefix, component, partition, dry_run=False):
     return True
 
 
+def installed_partitions(root_path):
+    """The keys ("uh.5") of the partitions installed beside a root file."""
+    out_dir = os.path.dirname(root_path)
+    return [key for key, record in read_partitions(root_path).items()
+            if os.path.exists(os.path.join(out_dir, record["filename"]))]
+
+
+def modified_partitions(root_path):
+    """The installed partition files that families were appended to (famdb.py append)."""
+    out_dir, records = os.path.dirname(root_path), read_partitions(root_path)
+    modified = []
+    for key in installed_partitions(root_path):
+        with h5py.File(os.path.join(out_dir, records[key]["filename"]), "r") as leaf:
+            if leaf.attrs.get(ATTR_MODIFIED, False):
+                modified.append(records[key]["filename"])
+    return modified
+
+
+def unused_files(out_dir, partitions, root_name):
+    """FamDB files in out_dir that do not belong to the release just installed."""
+    listed = {record["filename"] for record in partitions.values()} | {root_name}
+    return [f for f in sorted(os.listdir(out_dir)) if f.endswith(".h5") and f not in listed]
+
+
+def choose(components, sizes, release):
+    """Asks which partitions to download; returns their records."""
+    chosen = []
+    for comp in _prompt_components(components, sizes, release=release):
+        numbers = _prompt_partitions(comp, components[comp], sizes.get(comp))
+        chosen += [components[comp][n] for n in numbers]
+    return chosen
+
+
 def main():
     ap = argparse.ArgumentParser(
-        description="Download, verify, and decompress FamDB component files from Dfam."
+        description="Download, verify, and decompress FamDB files from Dfam."
     )
     ap.add_argument(
         "-o", "--output-dir",
@@ -458,9 +470,15 @@ def main():
         help=f"Base URL of FamDB release directory (default: {DEFAULT_URL})",
     )
     ap.add_argument(
+        "--update",
+        action="store_true",
+        help="Bring the partitions that are installed up to the current release, without "
+             "asking: get the ones that changed and remove the files they replace",
+    )
+    ap.add_argument(
         "--dry-run",
         action="store_true",
-        help="Show what would be downloaded without downloading anything",
+        help="Show what would be downloaded; only the root file is fetched, to a temporary place",
     )
     args = ap.parse_args()
 
@@ -468,99 +486,99 @@ def main():
     print("#")
     print("# download_dfam.py")
     print("#")
-    print("#")
-    print("# To identify the minimal set of partitions to download for a given")
-    print("# species or taxon, simply download the root partition first, and then")
-    print("# query the release details using:")
+    print("# To see which partitions a species or taxon needs, download any partition (the root")
+    print("# file comes with it), and then run:")
     print("#    ./famdb.py check <species or taxon>")
     print("#")
 
     out_dir, out_src = _resolve_output_dir(args.output_dir)
-
     print(f"Output directory: {out_dir}  [{out_src}]")
 
     # Navigate 2 directory levels up from the FamDB URL to find the release root
     release_root = base_url.rstrip("/").rsplit("/", 2)[0] + "/"
     try:
         tag, major, minor = fetch_release_tag(release_root)
-    except RuntimeError as e:
-        print(f"ERROR: Could not determine release version: {e}")
-        sys.exit(1)
-
-    print(f"Release: {tag}")
-
-    MIN_MAJOR, MIN_MINOR = 4, 0
-    if (major, minor) < (MIN_MAJOR, MIN_MINOR):
-        print(f"ERROR: Release {tag} predates the minimum supported release "
-              f"RELEASE_DFAM_{MIN_MAJOR}_{MIN_MINOR}.")
-        print("Please report this problem to help@dfam.org")
-        sys.exit(1)
-
-    print(f"Fetching file listing from {base_url} ...")
-    try:
-        files = fetch_file_listing(base_url)
+        print(f"Release: {tag}")
+        if (major, minor) < (5, 1):
+            raise RuntimeError(
+                f"release {tag} is in an older FamDB format; use the FamDB version it came with")
+        root_gz = fetch_root_name(base_url)
     except RuntimeError as e:
         print(f"ERROR: {e}")
         sys.exit(1)
+    root_name = root_gz[:-len(".gz")]
 
-    if not files:
-        print("ERROR: No .h5.gz files found at the given URL.")
+    old_root = find_root_file(out_dir)
+    if args.update and not old_root:
+        print(f"ERROR: --update: no FamDB root file in {out_dir}")
         sys.exit(1)
 
-    prefix, components = parse_components(files)
-    if not prefix:
-        print("ERROR: Could not determine release prefix from filenames.")
+    modified = modified_partitions(old_root) if old_root else []
+    if modified:
+        print(f"ERROR: families were added to {', '.join(modified)} with 'famdb.py append'.")
+        print("  A new release does not keep them. Move the FamDB files to another directory,")
+        print("  download again, and then append your families to the new files.")
         sys.exit(1)
+    old_files = {r["filename"] for r in read_partitions(old_root).values()} if old_root else set()
 
-    existing_prefix = _detect_existing_prefix(out_dir)
-    if existing_prefix and existing_prefix != prefix:
-        print(f"\nWARNING: '{out_dir}' already contains files from a different release")
-        print(f"         (found: {existing_prefix!r}, downloading: {prefix!r}).")
-        print(f"         Mixing releases in the same directory will corrupt the database.")
-        raw = input("Continue anyway? [y/N] ").strip().lower()
-        if raw not in ("y", "yes"):
-            print("Aborted.")
-            sys.exit(0)
-
-    sizes = fetch_component_sizes(base_url, prefix, components)
-
-    selected_components = _prompt_components(components, sizes, release=f"{major}.{minor}")
-
-    work = []
-    for comp in selected_components:
-        chosen = _prompt_partitions(comp, components[comp], sizes.get(comp) if sizes else None)
-        for part in chosen:
-            work.append((comp, part))
-
-    if not work:
-        print("Nothing selected.")
-        sys.exit(0)
-
-    root_in_work = any(comp == "root" for comp, _ in work)
-    root_on_disk = os.path.exists(os.path.join(out_dir, f"{prefix}.0.h5"))
-    if not root_in_work and not root_on_disk:
-        print("\nNote: Root partition is required and has been added to the download.")
-        work.insert(0, ("root", 0))
-
-    print(f"\n{'[dry-run] ' if args.dry_run else ''}Downloading {len(work)} file(s) to: {out_dir}\n")
     if not args.dry_run:
         os.makedirs(out_dir, exist_ok=True)
+    # On the same disk as the final place, except for a dry run
+    with tempfile.TemporaryDirectory(prefix=".download-",
+                                     dir=None if args.dry_run else out_dir) as tmp:
+        new_root = os.path.join(tmp, root_name)
+        if not process_one(base_url, tmp, root_name):
+            sys.exit(1)
+        partitions = read_partitions(new_root)
 
-    errors = []
-    for i, (comp, part) in enumerate(work, 1):
-        print(f"[{i}/{len(work)}] {comp} partition {part}")
-        ok = process_one(base_url, out_dir, prefix, comp, part, dry_run=args.dry_run)
-        if not ok:
-            errors.append((comp, part))
+        if args.update:
+            installed = installed_partitions(old_root)
+            work = [partitions[key] for key in installed if key in partitions]
+            for key in installed:
+                if key not in partitions:
+                    print(f"Note: partition {key} is not in this release. Run "
+                          "'./famdb.py check' for your species to see what it needs now.")
+        else:
+            components = by_component(partitions)
+            work = choose(components, fetch_component_sizes(base_url, components), f"{major}.{minor}")
+        if not work and not args.update:
+            print("Nothing selected.")
+            sys.exit(0)
 
-    print("\n--- Summary ---")
-    succeeded = len(work) - len(errors)
-    print(f"  {succeeded}/{len(work)} completed successfully")
-    if errors:
-        print("  Failed:")
-        for comp, part in errors:
-            print(f"    {comp} partition {part}")
-        sys.exit(1)
+        print(f"\n{'[dry-run] ' if args.dry_run else ''}{len(work)} partition file(s) for: {out_dir}\n")
+        errors = []
+        for i, record in enumerate(work, 1):
+            print(f"[{i}/{len(work)}] {record['filename']} ({record['T_root_name']})")
+            if not process_one(base_url, out_dir, record["filename"], record["md5"], args.dry_run):
+                errors.append(record["filename"])
+
+        print("\n--- Summary ---")
+        print(f"  {len(work) - len(errors)}/{len(work)} completed successfully")
+        if errors:
+            print("  Failed:")
+            for name in errors:
+                print(f"    {name}")
+            print("  Run this again to finish." + (" The installed release was not changed." if old_root else ""))
+            sys.exit(1)
+        if args.dry_run:
+            return
+
+        # The new release takes over here
+        if old_root and os.path.basename(old_root) != root_name:
+            os.remove(old_root)
+        os.replace(new_root, os.path.join(out_dir, root_name))
+
+    unused = unused_files(out_dir, partitions, root_name)
+    if args.update:      # nobody to ask: only what the old release put there
+        unused = [name for name in unused if name in old_files]
+    if unused:
+        print(f"\nFiles that Dfam {major}.{minor} does not use:")
+        for name in unused:
+            print(f"    {name}")
+        if args.update or input("Remove them? [y/N] ").strip().lower() in ("y", "yes"):
+            for name in unused:
+                os.remove(os.path.join(out_dir, name))
+            print("  Removed.")
 
 
 if __name__ == "__main__":

@@ -1,18 +1,14 @@
 """
-Fakes, stubs, etc. for use in testing FamDB v3
+Fakes, stubs, etc. for use in testing FamDB (format 4)
 """
 
-from copy import deepcopy
+import os
 from famdb_classes import FamDBLeaf, FamDBRoot
 from famdb_helper_classes import TaxNode, Family
+from famdb_partitions import install_partitions
 from famdb_globals import (
     FAMDB_VERSION,
     DESCRIPTION,
-    META_META,
-    META_UUID,
-    META_DB_VERSION,
-    META_DB_DATE,
-    META_FILE_MAP,
     META_FAMDB_VERSION,
     META_CREATED,
     META_DB_DESCRIPTION,
@@ -68,46 +64,9 @@ NODES_CC = {0: [1, 2, 3, 4, 5, 6, 7]}   # all taxa in single CC file
 NODES_CH = {1: [1, 2, 3], 2: [4, 5, 6, 7]}
 NODES_UC = {1: [5, 6, 7]}
 
-FILE_INFO = {
-    META_META: {META_UUID: "uuidXX", META_DB_VERSION: "V1", META_DB_DATE: "2020-07-15"},
-    META_FILE_MAP: {
-        "0": {
-            "T_root": 1,
-            "filename": "unittest.0.h5",
-            "F_roots": [],
-            "T_root_name": "Root Node",
-            "F_roots_names": [],
-        },
-        "cc.0": {
-            "T_root": 1,
-            "filename": "unittest.curated.consensus.0.h5",
-            "F_roots": [1],
-            "T_root_name": "Root Node",
-            "F_roots_names": [],
-        },
-        "ch.1": {
-            "T_root": 1,
-            "filename": "unittest.curated.hmm.1.h5",
-            "F_roots": [1],
-            "T_root_name": "Root Node",
-            "F_roots_names": [],
-        },
-        "ch.2": {
-            "T_root": 4,
-            "filename": "unittest.curated.hmm.2.h5",
-            "F_roots": [4],
-            "T_root_name": "Genus Node",
-            "F_roots_names": [],
-        },
-        "uc.1": {
-            "T_root": 5,
-            "filename": "unittest.uncurated.consensus.1.h5",
-            "F_roots": [5],
-            "T_root_name": "Other Genus",
-            "F_roots_names": [],
-        },
-    },
-}
+# {partition: its root taxon}, and those taxa's names in the root file's list
+ROOT_TAXA = {"cc.0": 1, "ch.1": 1, "ch.2": 4, "uc.1": 5}
+ROOT_NAMES = {1: "Root Node", 4: "Genus Node", 5: "Other Genus"}
 
 DB_INFO = ("Test Dfam", "V1", "2020-07-15", "<copyright header>")
 FAKE_REPPEPS = "./tests/rep_pep_test.lib"
@@ -139,7 +98,8 @@ def write_test_metadata(db):
     """Override format metadata for testing (bypasses __write_metadata timestamp)."""
     db.file.attrs[META_FAMDB_VERSION] = FAMDB_VERSION
     db.file.attrs[META_CREATED] = "<creation date>"
-    db.file.attrs[META_DB_DESCRIPTION] = DESCRIPTION
+    if db.component_type is None:
+        db.file.attrs[META_DB_DESCRIPTION] = DESCRIPTION
 
 
 def _make_partition_cache(taxa):
@@ -178,12 +138,13 @@ def _make_family_taxon_map(families):
 
 def init_db_file(filename):
     """
-    Creates a v3 FamDB test database with the following files:
-      {filename}.0.h5                       — root
-      {filename}.curated.consensus.0.h5     — curated consensus (CC)
-      {filename}.curated.hmm.1.h5           — curated HMM partition 1
-      {filename}.curated.hmm.2.h5           — curated HMM partition 2
-      {filename}.uncurated.consensus.1.h5   — uncurated consensus (UC)
+    Creates a FamDB test database in the directory of 'filename':
+      {filename}.0.h5                 — root
+      curated.consensus.0-<id>.h5     — curated consensus (CC)
+      curated.hmm.1-<id>.h5           — curated HMM partition 1
+      curated.hmm.2-<id>.h5           — curated HMM partition 2
+      uncurated.consensus.1-<id>.h5   — uncurated consensus (UC)
+    Returns {partition: path}, with the root as "0".
     """
     # Curated families: TEST* prefix (treated as curated for testing)
     CURATED = [
@@ -222,7 +183,7 @@ def init_db_file(filename):
 
     # --- Root file ---
     with FamDBRoot(f"{filename}.0.h5", "w") as db:
-        db.set_metadata("0", FILE_INFO, *DB_INFO, is_root=True)
+        db.set_metadata(*DB_INFO)
         write_test_metadata(db)
         db.write_repeatpeps(FAKE_REPPEPS)
         db.write_full_taxonomy(taxa)
@@ -230,9 +191,12 @@ def init_db_file(filename):
         db.write_partition_cache(partition_cache)
         db.finalize()
 
+    leaves = []
+
     # --- Curated consensus (CC.0): all curated families ---
-    with FamDBLeaf(f"{filename}.curated.consensus.0.h5", "w", component_type=COMPONENT_CC) as db:
-        db.set_metadata("cc.0", FILE_INFO, *DB_INFO)
+    leaves.append(f"{filename}.curated.consensus.0.building.h5")
+    with FamDBLeaf(leaves[-1], "w", component_type=COMPONENT_CC) as db:
+        db.set_partition("cc.0", ROOT_TAXA["cc.0"])
         write_test_metadata(db)
         for fam in CURATED:
             db.add_family(fam)
@@ -240,8 +204,9 @@ def init_db_file(filename):
 
     # --- Curated HMM partition 1: taxa [1,2,3] ---
     ch1_fams = [f for f in CURATED if any(c in {1, 2, 3} for c in f.clades)]
-    with FamDBLeaf(f"{filename}.curated.hmm.1.h5", "w", component_type=COMPONENT_CH) as db:
-        db.set_metadata("ch.1", FILE_INFO, *DB_INFO)
+    leaves.append(f"{filename}.curated.hmm.1.building.h5")
+    with FamDBLeaf(leaves[-1], "w", component_type=COMPONENT_CH) as db:
+        db.set_partition("ch.1", ROOT_TAXA["ch.1"])
         write_test_metadata(db)
         for fam in ch1_fams:
             db.add_family(fam)
@@ -250,59 +215,39 @@ def init_db_file(filename):
     # --- Curated HMM partition 2: taxa [4,5,6,7] ---
     ch2_fams = [f for f in CURATED if any(c in {4, 5, 6, 7} for c in f.clades) and
                 not any(c in {1, 2, 3} for c in f.clades)]
-    with FamDBLeaf(f"{filename}.curated.hmm.2.h5", "w", component_type=COMPONENT_CH) as db:
-        db.set_metadata("ch.2", FILE_INFO, *DB_INFO)
+    leaves.append(f"{filename}.curated.hmm.2.building.h5")
+    with FamDBLeaf(leaves[-1], "w", component_type=COMPONENT_CH) as db:
+        db.set_partition("ch.2", ROOT_TAXA["ch.2"])
         write_test_metadata(db)
         for fam in ch2_fams:
             db.add_family(fam)
         db.finalize()
 
     # --- Uncurated consensus partition 1: all uncurated families ---
-    with FamDBLeaf(f"{filename}.uncurated.consensus.1.h5", "w", component_type=COMPONENT_UC) as db:
-        db.set_metadata("uc.1", FILE_INFO, *DB_INFO)
+    leaves.append(f"{filename}.uncurated.consensus.1.building.h5")
+    with FamDBLeaf(leaves[-1], "w", component_type=COMPONENT_UC) as db:
+        db.set_partition("uc.1", ROOT_TAXA["uc.1"])
         write_test_metadata(db)
         for fam in UNCURATED:
             db.add_family(fam)
         db.finalize()
 
+    # --- Final names, ids and md5s, listed in the root ---
+    db_dir = os.path.dirname(filename) or "."
+    records = install_partitions(leaves, db_dir, ROOT_NAMES, "V1")
+    with FamDBRoot(f"{filename}.0.h5", "r+") as db:
+        db.write_partitions(records)
+    return {"0": f"{filename}.0.h5",
+            **{key: os.path.join(db_dir, r["filename"]) for key, r in records.items()}}
 
-def init_single_file(n, db_dir, change_id=False):
-    """
-    Creates a single file for validation tests.
-    Only creates the root file (n=0) or a legacy-style leaf file.
-    Used by file_checker tests.
-    """
-    TAX_DB = {
-        1: TaxNode(1, None),
-        2: TaxNode(2, 1),
-        3: TaxNode(3, 1),
-        4: TaxNode(4, 2),
-        5: TaxNode(5, 2),
-        6: TaxNode(6, 4),
-        7: TaxNode(7, 5),
-    }
-    taxa = build_taxa(TAX_DB)
 
-    if change_id:
-        file_info = deepcopy(FILE_INFO)
-        file_info[META_META][META_UUID] = "uuidYY"
-    else:
-        file_info = deepcopy(FILE_INFO)
-
-    if n == 0:
-        filename = f"{db_dir}.0.h5"
-        partition_cache = _make_partition_cache(TAX_DB.keys())
-        with FamDBRoot(filename, "w") as f:
-            f.write_full_taxonomy(taxa)
-            f.write_lookup_bytaxon({})
-            f.write_partition_cache(partition_cache)
-            write_test_metadata(f)
-            f.set_metadata("0", file_info, *DB_INFO, is_root=True)
-            f.finalize()
-    else:
-        # Create a minimal curated consensus file for validation
-        filename = f"{db_dir}.curated.consensus.{n}.h5"
-        with FamDBLeaf(filename, "w", component_type=COMPONENT_CC) as f:
-            write_test_metadata(f)
-            f.set_metadata(f"cc.{n}", file_info, *DB_INFO)
-            f.finalize()
+def init_root_file(db_dir):
+    """Creates {db_dir}.0.h5: a root file that lists no partitions."""
+    taxa = {1: TaxNode(1, None), 2: TaxNode(2, 1)}
+    with FamDBRoot(f"{db_dir}.0.h5", "w") as f:
+        f.write_full_taxonomy(build_taxa(taxa))
+        f.write_lookup_bytaxon({})
+        f.write_partition_cache(_make_partition_cache(taxa.keys()))
+        f.set_metadata(*DB_INFO)
+        write_test_metadata(f)
+        f.finalize()

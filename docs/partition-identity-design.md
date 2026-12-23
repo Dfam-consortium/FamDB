@@ -1,6 +1,13 @@
 # Reusing FamDB partitions between releases
 
-**Status: draft for review, 2026-12-22. Nothing here is implemented.**
+**Status, 2026-12-22:** the part for 5.1 (items 1-4 under "Order of work") is implemented on the
+branch `partition-ids`; `README.md` describes the format. The part for 5.2 is not. Where the
+code differs from this text:
+
+- the taxon index comes from the build workers, so no index is kept in the partitions. For a
+  reused partition, 5.2 can take its taxa from the previous release's root file;
+- a missing `pyhmmpack` gives a warning on opening, not an error, since consensus and taxonomy
+  queries do not need it.
 
 Dfam moves to monthly releases with 5.1 (January 2027). This proposes identifying each
 FamDB partition by its contents instead of by release, so that a partition that has not

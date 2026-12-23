@@ -10,6 +10,7 @@ import numpy
 
 from famdb_helper_classes import Family, TaxNode
 import famdb_model_codec as model_codec_mod
+import famdb_partitions as partitions_mod
 import logging
 LOGGER = logging.getLogger(__name__)
 
@@ -36,18 +37,14 @@ from famdb_globals import (
     COMPONENT_TYPES,
     COMPONENT_META,
     FAMDB_ROOT_FILE_RE,
-    FAMDB_COMPONENT_FILE_RE,
+    FAMDB_V3_COMPONENT_FILE_RE,
     META_DB_VERSION,
     META_DB_DESCRIPTION,
     META_DB_COPYRIGHT,
     META_DB_DATE,
     META_DB_NAME,
     META_CREATED,
-    META_META,
-    META_UUID,
-    META_FILE_INFO,
     META_FAMDB_VERSION,
-    META_FILE_MAP,
     DESCRIPTION,
 )
 from famdb_helper_methods import (
@@ -96,12 +93,15 @@ class FamDBLeaf:
         self.filename = filename
         self.file = h5py.File(filename, mode)
         self.mode = mode
+        self.shared = None       # the root's SharedText, set by FamDB
+        self.hidden = frozenset()   # accessions to treat as absent, set by FamDB
+        self.digests = {}        # {accession: family_digest} of the families added here
 
         if (reading and not self.file.attrs.get(META_FAMDB_VERSION)) or (
             reading and not self.version_match()
         ):
             LOGGER.error(
-                f"\t Partition {self.get_partition_num()}:This file cannot be read by this version of famdb.py.\n"
+                f"\t {os.path.basename(filename)}: this file cannot be read by this version of famdb.py.\n"
                 f" Export File Version: {self.file.attrs.get(META_FAMDB_VERSION, 'Not Found')}\n"
                 f" FamDB Script Version: {FAMDB_VERSION}\n"
             )
@@ -171,6 +171,10 @@ class FamDBLeaf:
         func_to_note = {
             "__write_metadata": "File Initialized",
             "set_metadata": "Metadata Set",
+            "set_partition": "Partition Set",
+            "write_partitions": "Partition List Written",
+            "write_shared_text": "Shared Text Written",
+            "write_hidden_families": "Hidden Families Written",
             "add_family": "Family Added",
             "write_repeatpeps": "RepeatPeps Written",
             "write_full_taxonomy": "Taxonomy Nodes Written",
@@ -193,44 +197,59 @@ class FamDBLeaf:
         """Sets file data during writing. Called during file creation"""
         self.file.attrs[META_FAMDB_VERSION] = FAMDB_VERSION
         self.file.attrs[META_CREATED] = str(datetime.datetime.now())
-        self.file.attrs[META_DB_DESCRIPTION] = DESCRIPTION
+        if self.component_type is None:
+            self.file.attrs[META_DB_DESCRIPTION] = DESCRIPTION
 
     @_change_logger
-    def set_metadata(self, partition_num, map_str, name, version, date, copyright_text, is_root=False):
+    def set_partition(self, partition_num, root_taxon):
         """
-        Sets database metadata for the current file.
-        Stores information about other files as json string.
-        Sets partition number (key to file info) and bool if is root file or not.
-        'partition_num' may be an int (0 for root) or a string like "cc.0", "ch.1".
+        Says which partition this file is: 'partition_num' like "cc.0" or "uh.5", holding
+        the clade of 'root_taxon'. What Dfam release it belongs to is not recorded here: a
+        file can belong to several (the root file lists them).
         """
-        self.file.attrs[META_DB_NAME] = name
-        self.file.attrs[META_DB_VERSION] = version
-        self.file.attrs[META_DB_DATE] = date
-        self.file.attrs[META_DB_COPYRIGHT] = copyright_text
-
-        self.file.attrs[META_FILE_INFO] = json.dumps(map_str)
-
         self.file.attrs["partition_num"] = str(partition_num)
-        self.file.attrs["root"] = is_root or partition_num == "0" or partition_num == 0
+        self.file.attrs[partitions_mod.ATTR_ROOT_TAXON] = int(root_taxon)
+        self.file.attrs["root"] = False
 
     def finalize(self):
-        """Writes some collected metadata, such as counts, to the database"""
+        """Writes the counts, and for a new partition file its content id."""
         self.file.attrs["count_consensus"] = self.added["consensus"]
         self.file.attrs["count_hmm"] = self.added["hmm"]
+        if self.mode == "w" and self.component_type is not None:
+            self.file.attrs[partitions_mod.ATTR_CONTENT_ID] = partitions_mod.content_id(
+                self.component_type, int(self.file.attrs[partitions_mod.ATTR_ROOT_TAXON]),
+                self.model_codec, self.digests)
 
     @_change_logger
     def update_description(self, new_desc):
         """Updates the description. Available to the user and during the append command"""
         self.file.attrs[META_DB_DESCRIPTION] = new_desc
 
-    # Attribute Getters -----------------------------------------------------------------------------------------------
+        # Attribute Getters -----------------------------------------------------------------------------------------------
     def get_partition_num(self):
-        """Partition num is used as the key in file_info"""
+        """The file's key in the root's partition list, e.g. "cc.0" ("0" for the root)"""
         return self.file.attrs["partition_num"]
 
-    def get_file_info(self):
-        """returns dictionary containing information regarding other related files"""
-        return json.loads(self.file.attrs[META_FILE_INFO])
+    def content_id(self):
+        """The id of what the file held when it was released (famdb_partitions)."""
+        return self.file.attrs.get(partitions_mod.ATTR_CONTENT_ID)
+
+    def is_modified(self):
+        """Whether families were appended to this file after its release."""
+        return bool(self.file.attrs.get(partitions_mod.ATTR_MODIFIED, False))
+
+    def recompute_content_id(self):
+        """The content id worked out again from the families in the file."""
+        digests = {}
+        if GROUP_FAMILIES in self.file:
+            for acc in families_iterator(self.file[GROUP_FAMILIES], GROUP_FAMILIES):
+                group = self.file[accession_bin(acc)]
+                model = group.get(acc + ".model")
+                digests[acc] = partitions_mod.family_digest(
+                    dict(group[acc].attrs), model[()].tobytes() if model is not None else None)
+        return partitions_mod.content_id(
+            self.component_type, int(self.file.attrs[partitions_mod.ATTR_ROOT_TAXON]),
+            self.model_codec, digests)
 
     def is_root(self):
         """Tests if file is root file"""
@@ -238,24 +257,14 @@ class FamDBLeaf:
 
     def get_metadata(self):
         """
-        Gets file metadata for the current file as a dict with keys
-        'famdb_version', 'created', 'partition_name', 'partition_detail',
-        'db_name', 'db_version', 'db_date', 'db_description', 'db_copyright'
+        Gets metadata of this partition file. The Dfam release is the root file's
+        (FamDBRoot.get_metadata).
         """
-        if "db_name" not in self.file.attrs:
-            return None
-        num = self.get_partition_num()
-        partition = self.get_file_info()[META_FILE_MAP][str(num)]
         return {
             "famdb_version": self.file.attrs[META_FAMDB_VERSION],
             "created": self.file.attrs[META_CREATED],
-            "partition_name": partition["T_root_name"],
-            "partition_detail": ", ".join(partition["F_roots_names"]),
-            "name": self.file.attrs[META_DB_NAME],
-            "db_version": self.file.attrs[META_DB_VERSION],
-            "date": self.file.attrs[META_DB_DATE],
-            "description": self.file.attrs[META_DB_DESCRIPTION],
-            "copyright": self.file.attrs[META_DB_COPYRIGHT],
+            "partition": self.get_partition_num(),
+            "content_id": self.content_id(),
         }
 
     def get_history(self):
@@ -383,6 +392,12 @@ class FamDBLeaf:
         dset = self.file.require_group(group_path).create_dataset(
             family.accession, (0,)
         )
+        stored = {}
+        stored_model = None
+
+        # Text the root file keeps for the ids this family has (famdb_partitions.SharedText)
+        by_reference = {text for ref, texts in partitions_mod.REFERENCES.items()
+                        if getattr(family, ref) for text in texts}
 
         # Set the family attributes, honouring component-type field restrictions.
         # The model is stored separately as a gzip-compressed sibling dataset
@@ -395,6 +410,8 @@ class FamDBLeaf:
         for k in Family.META_LOOKUP:
             if k == "model":
                 continue  # model is stored as a compressed sibling dataset below
+            if k in by_reference:
+                continue
             if k in hmm_only_fields and is_consensus and self.component_type:
                 continue
             if k in consensus_only_fields and is_hmm and self.component_type:
@@ -402,6 +419,7 @@ class FamDBLeaf:
             value = getattr(family, k)
             if value:
                 dset.attrs[k] = value
+                stored[k] = value
 
         # Store the HMM as a uint8 dataset alongside the family dataset,
         # compressed with the file's codec (famdb_model_codec): model_blob as
@@ -412,11 +430,16 @@ class FamDBLeaf:
                 compressed = model_val
             else:
                 compressed = model_codec_mod.compress(model_val, self.model_codec)
+            stored_model = compressed
             blob = numpy.frombuffer(compressed, dtype=numpy.uint8)
             dset.parent.create_dataset(
                 family.accession + ".model",
                 data=blob,
             )
+
+        self.digests[family.accession] = partitions_mod.family_digest(stored, stored_model)
+        if self.mode == "r+" and self.component_type is not None and not self.is_modified():
+            self.file.attrs[partitions_mod.ATTR_MODIFIED] = True
 
         # Create links
         fam_link = f"/{group_path}/{family.accession}"
@@ -460,9 +483,9 @@ class FamDBLeaf:
     def get_family_by_accession(self, accession, decode=True):
         """Returns the family with the given accession (decode: see get_family)."""
         path = accession_bin(accession)
-        if path in self.file:
+        if accession not in self.hidden and path in self.file:
             entry = self.file[path].get(accession)
-            return get_family(entry, decode)
+            return get_family(entry, decode, self.shared)
         return None
 
     def get_family_by_name(self, name):
@@ -478,7 +501,9 @@ class FamDBLeaf:
                 if key.lower() == name_lower:
                     entry = self.file[GROUP_LOOKUP_BYNAME][key]
                     break
-        return get_family(entry)
+        if entry is not None and entry.attrs.get("accession") in self.hidden:
+            return None
+        return get_family(entry, shared=self.shared)
 
 
 class FamDBRoot(FamDBLeaf):
@@ -490,8 +515,64 @@ class FamDBRoot(FamDBLeaf):
             self.names_dump = json.loads(names_ds[()].decode()) if names_ds is not None else {}
             cache_ds = self.file.get(DATA_PARTITION_CACHE)
             self.partition_cache = json.loads(cache_ds[()].decode()) if cache_ds is not None else {}
-            self.file_info = self.get_file_info()
+            self.partitions = partitions_mod.read_json(self.file, partitions_mod.DATA_PARTITIONS, {})
+            self.hidden_families = partitions_mod.read_json(self.file, partitions_mod.DATA_HIDDEN, {})
+            self.shared = partitions_mod.SharedText(
+                partitions_mod.read_json(self.file, partitions_mod.DATA_SHARED_TEXT, None))
             self.__lineage_cache = {}
+
+    @FamDBLeaf._change_logger
+    def set_metadata(self, name, version, date, copyright_text):
+        """
+        Sets the Dfam release this directory holds. Only the root file says so.
+        """
+        self.file.attrs[META_DB_NAME] = name
+        self.file.attrs[META_DB_VERSION] = version
+        self.file.attrs[META_DB_DATE] = date
+        self.file.attrs[META_DB_COPYRIGHT] = copyright_text
+        self.file.attrs["partition_num"] = "0"
+        self.file.attrs["root"] = True
+
+    @FamDBLeaf._change_logger
+    def write_partitions(self, records):
+        """
+        Writes the list of the release's partition files, {"uh.5": record}: see
+        famdb_partitions.install_partitions, which makes it from the finished files.
+        """
+        partitions_mod.write_json(self.file, partitions_mod.DATA_PARTITIONS, records)
+        self.partitions = records
+
+    @FamDBLeaf._change_logger
+    def write_shared_text(self, data):
+        """Writes the class, author and citation text (famdb_partitions.SharedText)."""
+        partitions_mod.write_json(self.file, partitions_mod.DATA_SHARED_TEXT, data)
+        self.shared = partitions_mod.SharedText(data)
+
+    @FamDBLeaf._change_logger
+    def write_hidden_families(self, hidden):
+        """
+        Writes the families that are in a reused partition but no longer in Dfam:
+        {"uh.5": [accession, ...]}. Lookup/ByTaxon must leave them out as well.
+        """
+        partitions_mod.write_json(self.file, partitions_mod.DATA_HIDDEN, hidden)
+        self.hidden_families = hidden
+
+    def get_metadata(self):
+        """
+        Gets the release's metadata as a dict with keys 'famdb_version', 'created',
+        'name', 'db_version', 'date', 'description', 'copyright'
+        """
+        if META_DB_NAME not in self.file.attrs:
+            return None
+        return {
+            "famdb_version": self.file.attrs[META_FAMDB_VERSION],
+            "created": self.file.attrs[META_CREATED],
+            "name": self.file.attrs[META_DB_NAME],
+            "db_version": self.file.attrs[META_DB_VERSION],
+            "date": self.file.attrs[META_DB_DATE],
+            "description": self.file.attrs[META_DB_DESCRIPTION],
+            "copyright": self.file.attrs[META_DB_COPYRIGHT],
+        }
 
     @FamDBLeaf._change_logger
     def write_full_taxonomy(self, tax_db):
@@ -994,45 +1075,37 @@ up with the 'names' command.""",
 
 class FamDB:
 
-    def __init__(self, db_dir, mode, exclude=[]):
+    def __init__(self, db_dir, mode, exclude=[], writable=(COMPONENT_CC,)):
         """
-        Initialize from a directory containing a v3 famdb dataset.
+        Opens a FamDB directory: the root file <base>.0.h5 and the partition files that it
+        lists and that are installed. Any subset of the partition files may be installed.
 
-        File naming convention:
-          <base>.0.h5                              - root file (taxonomy index)
-          <base>.<curated|uncurated>.<consensus|hmm>.<N>.h5  - component files
+        mode "r+" opens the root file for writing, and the partitions of the 'writable'
+        components: 'append' adds curated consensus families. The others are always opened
+        read-only, since a partition file can be shared with other releases.
 
         self.files[0]        = FamDBRoot (root file)
         self.components      = {component_type: {partition_num: FamDBLeaf}}
-        self.files           = {0: root} union {all component leaf files keyed by a
-                                 unique int id} for backward-compat with internal
-                                 helpers that iterate self.files.
+        self.files           = {0: root} union {all partition files keyed by a unique int
+                                 id} for internal helpers that iterate self.files.
+        self.partitions      = the root's list, {"uh.5": record}, installed or not
+                               (self.file_map is the same)
         """
         self.files = {}
         # {component_type: {partition_num: FamDBLeaf}}
         self.components = {ct: {} for ct in COMPONENT_TYPES}
+        self.db_dir = db_dir
 
-        h5_files = sorted(os.listdir(db_dir))
-        root_file = None
-        db_prefix = None
-
-        # First pass: locate the root file and determine the base prefix
-        for filename in h5_files:
-            # Skip component files - they also match the root regex when partition=0
-            if FAMDB_COMPONENT_FILE_RE.match(filename):
-                continue
-            m = FAMDB_ROOT_FILE_RE.match(filename)
-            if m:
-                if db_prefix is not None and m.group(1) != db_prefix:
-                    LOGGER.error(
-                        "Multiple famdb root files found in " + db_dir +
-                        ". Each famdb database should be in a separate folder."
-                    )
-                    exit(1)
-                db_prefix = m.group(1)
-                root_file = filename
-
-        if root_file is None:
+        h5_files = sorted(f for f in os.listdir(db_dir) if f.endswith(".h5"))
+        root_files = [f for f in h5_files
+                      if FAMDB_ROOT_FILE_RE.match(f) and not FAMDB_V3_COMPONENT_FILE_RE.match(f)]
+        if len(root_files) > 1:
+            LOGGER.error(
+                "Multiple famdb root files found in " + db_dir +
+                ". Each famdb database should be in a separate folder."
+            )
+            exit(1)
+        if not root_files:
             if h5_files:
                 LOGGER.error(
                     "A famdb root file (*.0.h5) is not present in " + db_dir
@@ -1041,54 +1114,55 @@ class FamDB:
                 LOGGER.error("No .h5 files found in " + db_dir)
             exit(1)
 
-        self.files[0] = FamDBRoot(f"{db_dir}/{root_file}", mode)
+        root_path = os.path.join(db_dir, root_files[0])
+        if mode == "r+":
+            partitions_mod.unshare(root_path)
+        root = self.files[0] = FamDBRoot(root_path, mode)
+        self.partitions = self.file_map = root.partitions
+        self.db_version = root.file.attrs.get(META_DB_VERSION)
+        self.db_date = root.file.attrs.get(META_DB_DATE)
+        hidden = frozenset(a for accs in root.hidden_families.values() for a in accs)
 
-        # Second pass: load component files
-        _file_id_counter = 1  # unique ints for self.files backward compat
-        for filename in h5_files:
-            m = FAMDB_COMPONENT_FILE_RE.match(filename)
-            if not m:
+        wrong_files = []
+        for key in sorted(self.partitions, key=partitions_mod.partition_sort_key):
+            component, number = key.split(".")
+            path = os.path.join(db_dir, self.partitions[key]["filename"])
+            if component in exclude or not os.path.exists(path):
                 continue
-            prefix, curated_str, model_str, part_str = m.groups()
-            if prefix != db_prefix:
-                continue
-            part_num = int(part_str)
-            # Map (curated|uncurated, consensus|hmm) -> component type
-            component_type = (
-                COMPONENT_CC if curated_str == "curated" and model_str == "consensus" else
-                COMPONENT_CH if curated_str == "curated" and model_str == "hmm" else
-                COMPONENT_UC if curated_str == "uncurated" and model_str == "consensus" else
-                COMPONENT_UH
+            leaf_mode = "r+" if mode == "r+" and component in writable else "r"
+            if leaf_mode == "r+":
+                partitions_mod.unshare(path)
+            leaf = FamDBLeaf(path, leaf_mode)
+            if leaf.content_id() != self.partitions[key]["content_id"] \
+                    or leaf.get_partition_num() != key:
+                wrong_files.append(path)
+            leaf.shared = root.shared
+            leaf.hidden = hidden
+            self.components[component][int(number)] = leaf
+            self.files[len(self.files)] = leaf
+        self.hidden = hidden
+
+        if wrong_files:
+            LOGGER.error(
+                f"These files are not the partitions that {root_files[0]} (Dfam "
+                f"{self.db_version}) lists under their names: {wrong_files}. Please "
+                "download them again."
             )
-            if component_type in exclude:
-                continue
-            leaf = FamDBLeaf(f"{db_dir}/{filename}", mode)
-            self.components[component_type][part_num] = leaf
-            self.files[_file_id_counter] = leaf
-            _file_id_counter += 1
+            exit(1)
 
-        file_info = self.files[0].get_file_info()
-        self.db_dir = db_dir
-        self.file_map = file_info[META_FILE_MAP]
-        self.uuid = file_info[META_META][META_UUID]
-        self.db_version = file_info[META_META][META_DB_VERSION]
-        self.db_date = file_info[META_META][META_DB_DATE]
+        listed = {record["filename"] for record in self.partitions.values()}
+        others = [f for f in h5_files if f not in listed and f != root_files[0]]
+        if others:
+            LOGGER.warning(
+                f"Ignoring files that are not part of Dfam {self.db_version}: {', '.join(others)}"
+            )
 
-        # Validate all component files match root metadata
-        partition_err_files = []
-        for fid, fobj in self.files.items():
-            if fid == 0:
-                continue
-            meta = fobj.get_file_info()[META_META]
-            if (
-                self.uuid != meta[META_UUID]
-                or self.db_version != meta[META_DB_VERSION]
-                or self.db_date != meta[META_DB_DATE]
-            ):
-                partition_err_files.append(fobj.filename)
-        if partition_err_files:
-            LOGGER.error(f"Files From Different Partitioning Runs: {partition_err_files}")
-            exit()
+        if any(not model_codec_mod.can_read(leaf.model_codec)
+               for ct in (COMPONENT_CH, COMPONENT_UH) for leaf in self.components[ct].values()):
+            LOGGER.warning(
+                "The HMM files need the pyhmmpack Python module, which is not installed: "
+                "pip install pyhmmpack"
+            )
 
         change_err_files = []
         for fobj in self.files.values():
@@ -1096,7 +1170,7 @@ class FamDB:
                 change_err_files.append(fobj.filename)
         if change_err_files:
             LOGGER.error(f"Files Interrupted During Edit: {change_err_files}")
-            exit()
+            exit(1)
 
     def _check_component(self, component_type):
         """
@@ -1308,43 +1382,33 @@ class FamDB:
         LOGGER.info(message)
 
     def set_db_info(self, name, version, date, desc, copyright_text):
-        """Method for resetting metadata"""
-        for fobj in self.files.values():
-            partition_num = fobj.get_partition_num()
-            file_info = fobj.get_file_info()
-            fobj.set_metadata(partition_num, file_info, name, version, date, copyright_text)
-            fobj.update_description(desc)
+        """Resets the release's metadata (in the root file)"""
+        self.files[0].set_metadata(name, version, date, copyright_text)
+        self.files[0].update_description(desc)
 
     def append_start_changelog(self, message):
-        """Called when an append command starts"""
-        rec = {}
-        for fid, fobj in self.files.items():
-            rec[fid] = fobj.update_changelog(message)
-        return rec
+        """Called when an append command starts. Returns the open log entries, {file: time}"""
+        return {self.files[0]: self.files[0].update_changelog(message)}
+
+    def append_touch(self, leaf, message, rec):
+        """Called before families are appended to a partition file"""
+        if leaf not in rec:
+            rec[leaf] = leaf.update_changelog(message)
 
     def append_finish_changelog(self, message, rec):
         """Called when an append command finishes successfully"""
-        for fid, timestamp in rec.items():
-            self.files[fid]._verify_change(timestamp, message)
+        for fobj, timestamp in rec.items():
+            fobj._verify_change(timestamp, message)
 
     def update_changelog(self, added_ctr, total_ctr, file_counts, infile):
-        """Used to add a context log after an append command"""
+        """Logs the result of an append: file_counts is {curated consensus partition: families}"""
         filename = infile.split("/")[-1]
-        for fid, fobj in self.files.items():
-            if fid in file_counts:
-                fobj.update_changelog(
-                    f"Added {file_counts[fid]} of {total_ctr} Families From {filename}",
-                    verified=True,
-                )
-            else:
-                fobj.update_changelog(
-                    f"Found No Relevant Families From {filename}", verified=True
-                )
-            if fid == 0:
-                fobj.update_changelog(
-                    f"Total Families {added_ctr} of {total_ctr} Added To Local Files From {filename}",
-                    verified=True,
-                )
+        for part_num, count in file_counts.items():
+            self.components[COMPONENT_CC][part_num].update_changelog(
+                f"Added {count} of {total_ctr} Families From {filename}", verified=True)
+        self.files[0].update_changelog(
+            f"Total Families {added_ctr} of {total_ctr} Added To Local Files From {filename}",
+            verified=True)
 
     # Data access methods ---------------------------------------------------------------------------------------
     def show_files(self):
@@ -1377,8 +1441,10 @@ class FamDB:
                 root_name = fm_entry.get("T_root_name", "")
                 leaf = self.components[ct].get(part_num)
                 if leaf is not None:
-                    counts = leaf.get_counts()
+                    counts = self._leaf_counts(leaf)
                     count = counts["hmm"] if is_hmm else counts["consensus"]
+                    if leaf.is_modified():
+                        root_name += " (modified locally)"
                     rows.append((part_num, fm_entry["filename"], root_name, count))
                 else:
                     rows.append((part_num, fm_entry["filename"], root_name, None))
@@ -1426,11 +1492,19 @@ Total HMMs present               : {counts["hmm"]}
         if history:
             self.show_history()
 
+    def _leaf_counts(self, fobj):
+        """A file's counts, without the hidden families"""
+        counts = {k: int(v) for k, v in fobj.get_counts().items()}
+        hidden = len(self.files[0].hidden_families.get(fobj.get_partition_num(), ()))
+        if hidden:
+            counts["hmm" if fobj.component_type in (COMPONENT_CH, COMPONENT_UH) else "consensus"] -= hidden
+        return counts
+
     def get_counts(self):
         """Method gets collected counts from each file present"""
         counts = {"consensus": 0, "hmm": 0, "file": 0}
         for fobj in self.files.values():
-            file_counts = fobj.get_counts()
+            file_counts = self._leaf_counts(fobj)
             counts["consensus"] += file_counts["consensus"]
             counts["hmm"] += file_counts["hmm"]
             counts["file"] += 1
@@ -1471,7 +1545,8 @@ Total HMMs present               : {counts["hmm"]}
         repeat_type = kwargs.get("repeat_type")
         if repeat_type:
             repeat_type = repeat_type.lower()
-            filters += [lambda a, f: filter_repeat_type(f(), repeat_type)]
+            shared = self.files[0].shared
+            filters += [lambda a, f: filter_repeat_type(f(), repeat_type, shared)]
 
         name = kwargs.get("name")
         if name:
@@ -1574,7 +1649,7 @@ Total HMMs present               : {counts["hmm"]}
                         yield from fams
 
         for accession in iterate_accs():
-            if accession in seen:
+            if accession in seen or accession in self.hidden:
                 continue
             seen.add(accession)
 
@@ -1611,7 +1686,7 @@ Total HMMs present               : {counts["hmm"]}
             target = GROUP_FAMILIES + group
             if target in leaf.file:
                 for name in families_iterator(leaf.file[target], target):
-                    if name not in seen:
+                    if name not in seen and name not in self.hidden:
                         seen.add(name)
                         yield self.get_family_by_accession(name)
 
@@ -1741,9 +1816,10 @@ Total HMMs present               : {counts["hmm"]}
         return None
 
     def finalize(self):
-        """Wrapper method to call the Leaf finalize"""
+        """Wrapper method to call the Leaf finalize, for the files that can be written"""
         for fobj in self.files.values():
-            fobj.finalize()
+            if fobj is self.files[0] or fobj.mode == "r+" and fobj.is_modified():
+                fobj.finalize()
 
     def filter_stages(self, accession, stages):
         """Wrapper method to call the Leaf filter_stages"""
@@ -1753,9 +1829,8 @@ Total HMMs present               : {counts["hmm"]}
                 return fobj.filter_stages(accession, stages)
 
     def update_description(self, new_desc):
-        """Wrapper method to call the Leaf update_description"""
-        for file in self.files:
-            self.files[file].update_description(new_desc)
+        """Updates the description of the release (in the root file)"""
+        self.files[0].update_description(new_desc)
 
     def check_unique(self, family):
         for fobj in self.files.values():
