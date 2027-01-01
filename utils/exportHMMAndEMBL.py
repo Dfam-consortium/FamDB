@@ -16,17 +16,17 @@
 
              Dfam-#.hmm.gz
              Dfam-#.hmm.gz.md5
-             Dfam-curated_only-#.hmm.gz
-             Dfam-curated_only-#.hmm.gz.md5
+             Dfam-curated_only.hmm.gz
+             Dfam-curated_only.hmm.gz.md5
              Dfam-#.embl.gz
              Dfam-#.embl.gz.md5
-             Dfam-curated_only-#.embl.gz
-             Dfam-curated_only-#.embl.gz.md5
+             Dfam-curated_only.embl.gz
+             Dfam-curated_only.embl.gz.md5
 
     It does so by batching the extraction from the MySQL database up to
     cpu # of batches.  Each batch is processed in parallel.
-    The final number of output files is controlled by the target_size
-    parameter.  The output files are compressed using pigz and an MD5
+    The number of Dfam-#.* files is controlled by the target_size parameter;
+    the curated families are always one file.  The output files are compressed using pigz and an MD5
 
 
     Args:
@@ -240,7 +240,8 @@ def concatenate_files(
     - file_list (list): List of file paths to concatenate.
     - output_file_prefix (str): Prefix for output files (e.g., "output").
     - file_type (str): Type of file to generate ("hmm" or "embl").
-    - max_record_size (int): Maximum size (in bytes) for each output file.
+    - max_record_size (int): Maximum size (in bytes) for each output file; the files are
+      numbered from 1. None: one file of any size, without a number.
     - db_version (str): Version of the database for header generation.
     - db_date (str): Date of the database for header generation.
     - remove_originals (bool): Whether to remove original files after concatenation (default: True).
@@ -291,13 +292,16 @@ def concatenate_files(
 
                     # Open a new output file if needed
                     if not output_handle or (
-                        current_size + record_size > max_record_size
+                        max_record_size is not None
+                        and current_size + record_size > max_record_size
                     ):
                         if output_handle:
                             output_handle.close()
 
                         output_filename = (
-                            f"{output_file_prefix}-{output_file_index}{extension}"
+                            f"{output_file_prefix}{extension}"
+                            if max_record_size is None
+                            else f"{output_file_prefix}-{output_file_index}{extension}"
                         )
                         # LOGGER.info(f"Creating new output file: {output_filename}")
                         output_handle = open(output_filename, "w")
@@ -860,7 +864,7 @@ def main():
                 batch_files,
                 output_file,
                 suffix,
-                args.target_size,
+                None if section == "-curated_only" else args.target_size,
                 db_version,
                 db_date,
             )

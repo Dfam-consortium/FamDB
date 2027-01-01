@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `utils/export_dfam.py` accepts a partition plan made for an earlier release or date, and
   adds taxa that are new since then. It writes `<out>-digests/`, a digest of every family.
 - `utils/exportHMMAndEMBL.py --curated-only`: just the `Dfam-curated_only` files.
+  These are now `Dfam-curated_only.hmm.gz` and `.embl.gz`, always one file each (they were `Dfam-curated_only-1.*`).
 - `famdb.py families -f repbase` and `utils/export_repbase.py`: curated families in the
   Repbase EMBL layout of the RepBase*.embl releases (`famdb_repbase.py`). The export writes
   one `<division>.ref` file per Repbase division and a `version` file; a family goes in the
