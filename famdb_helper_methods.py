@@ -146,14 +146,20 @@ def families_iterator(g, prefix=""):
 
     Skips the companion '.model' datasets that are stored alongside each
     family dataset in the current file format.
+
+    A group holds either families or groups (see accession_bin), so only its first member is
+    opened to tell which. Opening every member (g.items()) is a disk read per family.
     """
-    for key, item in g.items():
-        path = f"{prefix}/{key}"
-        if isinstance(item, h5py.Dataset):  # test for dataset
-            if not key.endswith(".model"):   # skip compressed-model companions
-                yield (key)
-        elif isinstance(item, h5py.Group):  # test for group (go down)
-            yield from families_iterator(item, path)
+    first = next(iter(g), None)
+    if first is None:
+        return
+    if isinstance(g[first], h5py.Dataset):
+        for key in g:
+            if not key.endswith(".model"):  # skip compressed-model companions
+                yield key
+    else:
+        for key in g:
+            yield from families_iterator(g[key], f"{prefix}/{key}")
 
 
 # Filter methods --------------------------------------------------------------------------

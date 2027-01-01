@@ -3,6 +3,7 @@ Reading speed-ups in 'famdb.py families': models read undecoded and decoded ahea
 the output in threads (--threads), and taxon names from the root file's names cache.
 Each must give exactly the output of the plain path.
 """
+import glob
 import os
 import random
 import shutil
@@ -12,11 +13,14 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
+
+import h5py
 
 import famdb_model_codec as mc
 from famdb_classes import FamDB, FamDBLeaf
 from famdb_globals import COMPONENT_CH
-from famdb_helper_methods import finish_model, ordered_prefetch, pending_model
+from famdb_helper_methods import accession_bin, finish_model, ordered_prefetch, pending_model
 from .doubles import init_db_file, make_family
 
 try:
@@ -67,6 +71,60 @@ class TestOrderedPrefetch(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "bad model"):
             list(ordered_prefetch(fail, range(10), threads=4))
+
+
+class TestListingFamilies(unittest.TestCase):
+    """Listing accessions reads names, not families: one disk read per family made
+    'families -ad 1 --curated' of Dfam 5.1 take many minutes before its first line."""
+
+    CURATED = [f"DF0000000{i:02d}" for i in range(1, 9)] + ["DF004000001"]
+    UNCURATED = [f"DR0000000{i:02d}" for i in range(1, 9)]  # the first is in init_db_file's
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        init_db_file(os.path.join(self.tmp, "unittest"))
+        # Names are enough for a listing
+        for kind, accessions in (("curated.consensus.0", self.CURATED), ("curated.hmm.1", self.CURATED),
+                                 ("uncurated.consensus.1", self.UNCURATED[1:])):
+            path, = glob.glob(os.path.join(self.tmp, f"{kind}-*.h5"))
+            with h5py.File(path, "r+") as h5:
+                for acc in accessions:
+                    group = h5.require_group(accession_bin(acc))
+                    group.create_dataset(acc, data=0)
+                    if ".hmm." in path:
+                        group.create_dataset(acc + ".model", data=0)
+        self.db = FamDB(self.tmp, "r")
+
+    def tearDown(self):
+        self.db.close()
+        shutil.rmtree(self.tmp)
+
+    def listed(self, **kwargs):
+        """(accessions, names of the datasets opened)"""
+        opened = []
+        init = h5py.Dataset.__init__
+
+        def spy(dataset, *args, **kwargs):
+            init(dataset, *args, **kwargs)
+            opened.append(dataset.name)
+
+        with mock.patch.object(h5py.Dataset, "__init__", spy):
+            found = list(self.db.get_accessions_filtered(tax_id=1, descendants=True, **kwargs))
+        return [a for a in found if a.startswith("D") and a[2:].isdigit()], opened
+
+    def test_curated_only(self):
+        found, opened = self.listed(curated_only=True)
+        self.assertEqual(sorted(found), self.CURATED)
+        self.assertFalse([n for n in opened if "/DR/" in n])
+        self.assertLess(len(opened), len(self.CURATED))
+
+    def test_uncurated_only(self):
+        found, opened = self.listed(uncurated_only=True)
+        self.assertEqual(sorted(found), self.UNCURATED)
+        self.assertFalse([n for n in opened if "/DF/" in n])
+
+    def test_all(self):
+        self.assertEqual(sorted(self.listed()[0]), sorted(self.CURATED + self.UNCURATED))
 
 
 class TestDeferredDecode(unittest.TestCase):

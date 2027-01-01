@@ -1632,11 +1632,17 @@ Total HMMs present               : {counts["hmm"]}
                 for file in files:
                     if GROUP_FAMILIES not in files[file].file:
                         continue
-                    names = families_iterator(
-                        files[file].file[GROUP_FAMILIES], GROUP_FAMILIES
-                    )
-                    for name in names:
-                        yield name
+                    families = files[file].file[GROUP_FAMILIES]
+                    for section in families:
+                        # Curated families are in DF and uncurated ones in DR: don't
+                        # list millions of names that the filter would then drop
+                        if (curated_only and section == "DR") or (
+                            uncurated_only and section == "DF"
+                        ):
+                            continue
+                        yield from families_iterator(
+                            families[section], f"{GROUP_FAMILIES}/{section}"
+                        )
             else:
                 lineage = self.get_lineage(
                     tax_id, ancestors=ancestors, descendants=descendants
