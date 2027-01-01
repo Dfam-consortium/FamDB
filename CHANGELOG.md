@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The root file can list families to hide: ones in a reused partition that Dfam no longer has.
 - `utils/export_dfam.py` accepts a partition plan made for an earlier release or date, and
   adds taxa that are new since then. It writes `<out>-digests/`, a digest of every family.
+- `utils/exportHMMAndEMBL.py --curated-only`: just the `Dfam-curated_only` files.
 - `famdb.py families -f repbase` and `utils/export_repbase.py`: curated families in the
   Repbase EMBL layout of the RepBase*.embl releases (`famdb_repbase.py`). The export writes
   one `<division>.ref` file per Repbase division and a `version` file; a family goes in the
@@ -64,6 +65,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   not excluded with `-e`); it exits 0.
 - A command that fails now exits with status 1 (it printed the traceback and exited 0).
 ### Fixed
+- `famdb.py families -ad 1 --curated` (all curated families, any format): the listing step opened every family in every
+  file, uncurated ones too, before the first line of output; on Dfam 5.1 it ran for many minutes. It now reads only
+  names, and only from the curated (or, with `--uncurated`, the uncurated) families.
+- `utils/exportHMMAndEMBL.py`: the copyright year is the release's, not the year the files are made in, and it stops with
+  an error if a batch fails instead of writing incomplete release files.
 - Messages about missing partitions named a script that does not exist
   (`download_famdb.py`); it is `utils/download_dfam.py`.
 - EMBL CDS features (`-f embl`, `embl_meta`; `utils/exportHMMAndEMBL.py`), now the same

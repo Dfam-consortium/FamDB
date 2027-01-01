@@ -6,7 +6,8 @@
     Usage: exportHMMAndEMBL.py.py [-h] [-l LOG_LEVEL]
                          [--target_size #]
                          [--dfam_config <DFAM_CONFIG>]
-                         [--cpu #][--quiet][--db-version <DB_VERSION>]
+                         [--cpu #][--quiet][--curated-only]
+                         [--db-version <DB_VERSION>]
                          [--db-date <DB_DATE>]
 
 
@@ -36,6 +37,8 @@
         --quiet, -q            : Reduce the amount of logging output.
         --cpu, -p              : The number of CPUs to assign to the nhmmer
                                    searches. Default: 16 cpus
+        --curated-only         : Only the curated families (DF): write just the
+                                   Dfam-curated_only files.
         --db-version           : Set the database version explicitly, overriding
                                     values in the database.
         --db-date              : Set the database date explicitly, overriding
@@ -257,7 +260,7 @@ def concatenate_files(
     header_text = re.sub(
         r"(?m)^",
         header_prefix,
-        COPYRIGHT_TEXT % (datetime.datetime.now().year, db_version, db_date),
+        COPYRIGHT_TEXT % (db_date[:4], db_version, db_date),
     )
 
     # Check if all files exist before proceeding
@@ -603,8 +606,8 @@ def export_families(
         session.query(dfam.Family).filter(dfam.Family.id.between(start, end))
     ).limit(limit)
 
-    # if not args.include_uncurated and not args.db_partition:
-    #    query = query.filter(dfam.Family.accession.like("DF%"))
+    if args.curated_only:
+        query = query.filter(dfam.Family.accession.like("DF%"))
     query = query.filter(dfam.Family.disabled != 1)
     hmm_curated_file = open(
         "batch-" + str(start) + "-" + str(end) + "-curated_only.hmm", "w"
@@ -612,8 +615,10 @@ def export_families(
     embl_curated_file = open(
         "batch-" + str(start) + "-" + str(end) + "-curated_only.embl", "w"
     )
-    hmm_file = open("batch-" + str(start) + "-" + str(end) + ".hmm", "w")
-    embl_file = open("batch-" + str(start) + "-" + str(end) + ".embl", "w")
+    hmm_file = embl_file = None
+    if not args.curated_only:
+        hmm_file = open("batch-" + str(start) + "-" + str(end) + ".hmm", "w")
+        embl_file = open("batch-" + str(start) + "-" + str(end) + ".embl", "w")
 
     target_count += query.count()
     # LOGGER.info(f"Including {target_count} families from database")
@@ -639,8 +644,9 @@ def export_families(
         embl_data = to_embl(family, tax_db)
         # print("EMBL RECORD:\n" + foo)
 
-        hmm_file.write(hmm_data)
-        embl_file.write(embl_data)
+        if not args.curated_only:
+            hmm_file.write(hmm_data)
+            embl_file.write(embl_data)
         if family.accession.startswith("DF"):
             hmm_curated_file.write(hmm_data)
             embl_curated_file.write(embl_data)
@@ -665,6 +671,13 @@ def export_families(
 
     delta = str(datetime.timedelta(seconds=time.perf_counter() - start))
     LOGGER.info(f"Added {count} families in {delta}")
+
+
+def make_batches(family_ids, count):
+    """Split the sorted family ids into at most 'count' (first id, last id) ranges of about equal size."""
+    size = max(1, -(-len(family_ids) // count))
+    return [(family_ids[i], family_ids[min(i + size, len(family_ids)) - 1])
+            for i in range(0, len(family_ids), size)]
 
 
 def run_export(
@@ -732,6 +745,11 @@ def main():
         help="Suppress the parameter summary printed at startup. Default: off",
     )
     parser.add_argument(
+        "--curated-only",
+        action="store_true",
+        help="Only the curated families: write just the Dfam-curated_only files. Default: off",
+    )
+    parser.add_argument(
         "--db-version",
         help=(
             "Override the Dfam database version string written into output file "
@@ -777,57 +795,34 @@ def main():
         print(f"# db_date      : {db_date}")
         print(f"# target size  : {args.target_size}")
 
-    total_families = session.query(func.count(dfam.Family.id)).filter(dfam.Family.disabled != 1).scalar()
-    threads = args.cpu
-    batch_size = total_families // threads
+    ids = select(dfam.Family.id).where(dfam.Family.disabled != 1)
+    if args.curated_only:
+        ids = ids.where(dfam.Family.accession.like("DF%"))
+    batches = make_batches(sorted(session.execute(ids).scalars()), args.cpu)
 
     if not args.quiet:
-        print("f# cpus            : {threads}")
-        print(f"# total families  : {total_families}")
-        print(f"# proccess size   : {batch_size}\n")
+        print(f"# cpus            : {args.cpu}")
+        print(f"# batches         : {len(batches)}\n")
 
-    # Obtain family.id starting and ending values for each batch
-    session.execute(text("SET @row_number = 0;"))
-    raw_query = text(
-        """
-    SELECT
-        MIN(id) AS batch_start,
-        MAX(id) AS batch_end
-    FROM (
-        SELECT
-            id,
-            CEIL((@row_number := @row_number + 1) / :batch_size) AS batch_number
-        FROM family
-        WHERE disabled != 1
-        ORDER BY id
-    ) subquery
-    GROUP BY batch_number;
-    """
-    )
-
-    batches = session.execute(raw_query, {"batch_size": batch_size}).fetchall()
     family_clades = session.query(
         dfam.DfamTaxdb.tax_id, dfam.DfamTaxdb.sanitized_name, dfam.DfamTaxdb.lineage
     ).all()
     tax_db = {row.tax_id: [row.sanitized_name, row.lineage] for row in family_clades}
 
-    # for row in batches:
-    #    print("Batch {} - {}".format(row.batch_start, row.batch_end))
-
     all_complete = True
-    with ProcessPoolExecutor() as executor:
+    with ProcessPoolExecutor(args.cpu) as executor:
         futures = []
         partition_map = {}
-        for row in batches:
+        for batch_start, batch_end in batches:
             future = executor.submit(
                 run_export,
                 args,
                 conf,
-                row.batch_start,
-                row.batch_end,
+                batch_start,
+                batch_end,
                 tax_db,
             )
-            partition_map[future] = row.batch_start
+            partition_map[future] = batch_start
             futures.append(future)
 
         executor.shutdown(wait=True)
@@ -843,17 +838,18 @@ def main():
     if all_complete:
         LOGGER.info("Finished export, proceeding with post-processing...")
     else:
-        LOGGER.error("Errors Encountered Creating One Or More Files.")
+        LOGGER.error("Errors Encountered Creating One Or More Files. The batch files are left; no release files were made.")
+        sys.exit(1)
 
     for suffix in ["embl", "hmm"]:
-        for section in ["", "-curated_only"]:
+        for section in ["-curated_only"] if args.curated_only else ["", "-curated_only"]:
             batch_files = []
-            for row in batches:
+            for batch_start, batch_end in batches:
                 batch_file = (
                     "batch-"
-                    + str(row.batch_start)
+                    + str(batch_start)
                     + "-"
-                    + str(row.batch_end)
+                    + str(batch_end)
                     + section
                     + "."
                     + suffix
